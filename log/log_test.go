@@ -563,3 +563,214 @@ func TestEnableStructuredLoggingToggleRestoresPlainFormat(t *testing.T) {
 		t.Errorf("error output lost Lshortfile flag after toggling structured logging: got %q", errBuf.String())
 	}
 }
+
+//nolint:paralleltest // Modifies package-level logger state.
+func TestLogStackTrace(t *testing.T) {
+	tests := []struct {
+		name          string
+		entry         log.Entry
+		wantKey       bool
+		wantStack     string
+		wantJSONCheck string
+	}{
+		{
+			name: "with stack trace",
+			entry: log.Entry{
+				Severity:   log.Severity_ERROR,
+				Message:    "an error occurred",
+				StackTrace: "goroutine 1 [running]:\nmain.main()\n\t/app/main.go:10",
+			},
+			wantKey:   true,
+			wantStack: "goroutine 1 [running]:\nmain.main()\n\t/app/main.go:10",
+		},
+		{
+			name: "empty stack trace is omitted",
+			entry: log.Entry{
+				Severity: log.Severity_ERROR,
+				Message:  "an error occurred",
+			},
+			wantKey: false,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			resetDefaultLoggers(t)
+
+			var errBuf bytes.Buffer
+			log.SetErrorOutput(&errBuf)
+
+			log.Log(&tt.entry)
+
+			out := strings.TrimSpace(errBuf.String())
+
+			var decoded map[string]any
+			if err := json.Unmarshal([]byte(out), &decoded); err != nil {
+				t.Fatalf("output is not valid JSON (%q): %v", out, err)
+			}
+
+			val, exists := decoded["stack_trace"]
+			if exists != tt.wantKey {
+				t.Errorf("stack_trace key existence = %v, want %v (raw: %s)", exists, tt.wantKey, out)
+			}
+
+			if tt.wantKey {
+				stackStr, ok := val.(string)
+				if !ok || stackStr != tt.wantStack {
+					t.Errorf("decoded stack_trace = %q, want %q", val, tt.wantStack)
+				}
+			}
+		})
+	}
+}
+
+//nolint:paralleltest // Modifies package-level logger state.
+func TestErrorWithStack(t *testing.T) {
+	resetDefaultLoggers(t)
+
+	var errBuf bytes.Buffer
+	log.SetErrorOutput(&errBuf)
+
+	log.ErrorWithStack("unexpected error occurred", 42)
+
+	out := strings.TrimSpace(errBuf.String())
+
+	var decoded struct {
+		Severity   string `json:"severity"`
+		Message    string `json:"message"`
+		StackTrace string `json:"stack_trace"`
+	}
+	if err := json.Unmarshal([]byte(out), &decoded); err != nil {
+		t.Fatalf("output is not valid JSON (%q): %v", out, err)
+	}
+
+	if decoded.Severity != "ERROR" {
+		t.Errorf("severity = %q, want %q", decoded.Severity, "ERROR")
+	}
+
+	if decoded.Message != "unexpected error occurred 42" {
+		t.Errorf("message = %q, want %q", decoded.Message, "unexpected error occurred 42")
+	}
+
+	if !strings.HasPrefix(decoded.StackTrace, "goroutine ") {
+		t.Errorf("stack_trace missing goroutine header: %q", decoded.StackTrace)
+	}
+
+	// Verify that internal logging helper frames were chopped and the caller is top
+	if strings.Contains(decoded.StackTrace, "github.com/taomics/go-pkg/log.ErrorWithStack") {
+		t.Errorf("stack_trace should not contain log.ErrorWithStack frame:\n%s", decoded.StackTrace)
+	}
+
+	lines := strings.Split(decoded.StackTrace, "\n")
+	if len(lines) < 3 {
+		t.Fatalf("stack_trace too short:\n%s", decoded.StackTrace)
+	}
+
+	// The first frame after "goroutine ... [running]:" should be this test function
+	topFrame := lines[1]
+	if !strings.Contains(topFrame, "TestErrorWithStack") {
+		t.Errorf("top frame should be caller TestErrorWithStack, got %q\nfull stack:\n%s", topFrame, decoded.StackTrace)
+	}
+}
+
+//nolint:paralleltest // Modifies package-level logger state.
+func TestErrorWithStackf(t *testing.T) {
+	resetDefaultLoggers(t)
+
+	var errBuf bytes.Buffer
+	log.SetErrorOutput(&errBuf)
+
+	log.ErrorWithStackf("failed to process order %s: code=%d", "ord-123", 500)
+
+	out := strings.TrimSpace(errBuf.String())
+
+	var decoded struct {
+		Severity   string `json:"severity"`
+		Message    string `json:"message"`
+		StackTrace string `json:"stack_trace"`
+	}
+	if err := json.Unmarshal([]byte(out), &decoded); err != nil {
+		t.Fatalf("output is not valid JSON (%q): %v", out, err)
+	}
+
+	if decoded.Severity != "ERROR" {
+		t.Errorf("severity = %q, want %q", decoded.Severity, "ERROR")
+	}
+
+	if decoded.Message != "failed to process order ord-123: code=500" {
+		t.Errorf("message = %q, want %q", decoded.Message, "failed to process order ord-123: code=500")
+	}
+
+	if strings.Contains(decoded.StackTrace, "github.com/taomics/go-pkg/log.ErrorWithStackf") {
+		t.Errorf("stack_trace should not contain log.ErrorWithStackf frame:\n%s", decoded.StackTrace)
+	}
+
+	lines := strings.Split(decoded.StackTrace, "\n")
+	if len(lines) < 3 {
+		t.Fatalf("stack_trace too short:\n%s", decoded.StackTrace)
+	}
+
+	topFrame := lines[1]
+	if !strings.Contains(topFrame, "TestErrorWithStackf") {
+		t.Errorf("top frame should be caller TestErrorWithStackf, got %q\nfull stack:\n%s", topFrame, decoded.StackTrace)
+	}
+}
+
+func TestChopStack(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name  string
+		input string
+		want  string
+	}{
+		{
+			name:  "empty",
+			input: "",
+			want:  "",
+		},
+		{
+			name:  "no newline",
+			input: "single line without newline",
+			want:  "single line without newline",
+		},
+		{
+			name:  "no marker returns original",
+			input: "goroutine 1 [running]:\nmain.main()\n\t/app/main.go:10\n",
+			want:  "goroutine 1 [running]:\nmain.main()\n\t/app/main.go:10\n",
+		},
+		{
+			name: "chops helper frames up to marker",
+			input: "goroutine 1 [running]:\n" +
+				"runtime/debug.Stack()\n\t/usr/local/go/src/runtime/debug/stack.go:26 +0x5e\n" +
+				"github.com/taomics/go-pkg/log.errorWithStack({0x...})\n\t/app/log/log.go:120 +0x44\n" +
+				"github.com/taomics/go-pkg/log.ErrorWithStack({0x...})\n\t/app/log/log.go:130 +0x55\n" +
+				"main.handleOrder(0x1)\n\t/app/main.go:42 +0x120\n" +
+				"main.main()\n\t/app/main.go:10 +0x22\n",
+			want: "goroutine 1 [running]:\n" +
+				"main.handleOrder(0x1)\n\t/app/main.go:42 +0x120\n" +
+				"main.main()\n\t/app/main.go:10 +0x22\n",
+		},
+		{
+			name: "chops ErrorWithStackf marker",
+			input: "goroutine 42 [running]:\n" +
+				"runtime/debug.Stack()\n\t/usr/local/go/src/runtime/debug/stack.go:26 +0x5e\n" +
+				"github.com/taomics/go-pkg/log.errorWithStack({0x...})\n\t/app/log/log.go:120 +0x44\n" +
+				"github.com/taomics/go-pkg/log.ErrorWithStackf({0x...})\n\t/app/log/log.go:135 +0x60\n" +
+				"app/service.Process(0x2)\n\t/app/service/service.go:88 +0x300\n",
+			want: "goroutine 42 [running]:\n" +
+				"app/service.Process(0x2)\n\t/app/service/service.go:88 +0x300\n",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			got := log.ChopStack([]byte(tt.input))
+			if got != tt.want {
+				t.Errorf("ChopStack() =\n%q\nwant:\n%q", got, tt.want)
+			}
+		})
+	}
+}

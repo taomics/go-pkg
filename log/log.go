@@ -1,12 +1,13 @@
-// Package log provides a simple logger with optional structured JSON logging.
 package log
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
 	"log"
 	"os"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -65,9 +66,12 @@ func (s Severity) MarshalJSON() ([]byte, error) {
 
 // Entry represents a structured log record.
 type Entry struct {
-	Severity Severity          `json:"severity"`
-	Message  string            `json:"message,omitempty"`
-	Labels   map[string]string `json:"labels,omitempty"`
+	Severity Severity `json:"severity"`
+	Message  string   `json:"message,omitempty"`
+	//exhaustruct:optional
+	StackTrace string `json:"stack_trace,omitempty"`
+	//exhaustruct:optional
+	Labels map[string]string `json:"labels,omitempty"`
 }
 
 const outputCallDepth = 3
@@ -114,6 +118,78 @@ func Errorf(format string, v ...any) {
 	}
 
 	_ = errlog.output(fmt.Sprintf(format, v...))
+}
+
+// ErrorWithStack logs arguments at ERROR severity accompanied by the caller's stack trace.
+// The stack trace is trimmed so that the caller is the topmost frame, enabling
+// Google Cloud Error Reporting to group errors by the call site.
+func ErrorWithStack(v ...any) {
+	s := strings.TrimSuffix(fmt.Sprintln(v...), "\n")
+	errorWithStack(s)
+}
+
+// ErrorWithStackf logs a formatted message at ERROR severity accompanied by the caller's stack trace.
+// The stack trace is trimmed so that the caller is the topmost frame, enabling
+// Google Cloud Error Reporting to group errors by the call site.
+func ErrorWithStackf(format string, v ...any) {
+	s := fmt.Sprintf(format, v...)
+	errorWithStack(s)
+}
+
+func errorWithStack(msg string) {
+	stack := chopStack(debug.Stack())
+	Log(&Entry{
+		Severity:   Severity_ERROR,
+		Message:    msg,
+		StackTrace: stack,
+	})
+}
+
+// chopStack trims a stack trace produced by debug.Stack() so that
+// frames inside this package up to ErrorWithStack/ErrorWithStackf are removed,
+// placing the caller frame at the top.
+func chopStack(s []byte) string {
+	nl := bytes.IndexByte(s, '\n')
+	if nl < 0 {
+		return string(s)
+	}
+
+	header := s[:nl+1]
+	rest := s[nl+1:]
+
+	const marker = "github.com/taomics/go-pkg/log.ErrorWithStack"
+
+	idx := bytes.Index(rest, []byte(marker))
+	if idx < 0 {
+		return string(s)
+	}
+
+	lineEnd1 := bytes.IndexByte(rest[idx:], '\n')
+	if lineEnd1 < 0 {
+		return string(s)
+	}
+
+	next := idx + lineEnd1 + 1
+	if next >= len(rest) {
+		return string(s)
+	}
+
+	lineEnd2 := bytes.IndexByte(rest[next:], '\n')
+	if lineEnd2 < 0 {
+		return string(s)
+	}
+
+	afterCaller := next + lineEnd2 + 1
+	if afterCaller >= len(rest) {
+		return string(s)
+	}
+
+	var b strings.Builder
+	b.Grow(len(header) + len(rest[afterCaller:]))
+	b.Write(header)
+	b.Write(rest[afterCaller:])
+
+	return b.String()
 }
 
 // Fatalln logs arguments at ERROR severity and terminates the process with exit code 1.
@@ -246,7 +322,6 @@ func encodeJSON(l *logger, e *Entry) {
 		fallback := &Entry{
 			Severity: Severity_ERROR,
 			Message:  fmt.Sprintf("%s: %+v", err, e),
-			Labels:   nil,
 		}
 
 		if l != errlog {
@@ -259,18 +334,18 @@ func encodeJSON(l *logger, e *Entry) {
 
 func jsonInfoln(v ...any) {
 	s := strings.TrimSuffix(fmt.Sprintln(v...), "\n")
-	encodeJSON(infolog, &Entry{Severity: Severity_INFO, Message: s, Labels: nil})
+	encodeJSON(infolog, &Entry{Severity: Severity_INFO, Message: s})
 }
 
 func jsonInfof(format string, v ...any) {
-	encodeJSON(infolog, &Entry{Severity: Severity_INFO, Message: fmt.Sprintf(format, v...), Labels: nil})
+	encodeJSON(infolog, &Entry{Severity: Severity_INFO, Message: fmt.Sprintf(format, v...)})
 }
 
 func jsonErrorln(v ...any) {
 	s := strings.TrimSuffix(fmt.Sprintln(v...), "\n")
-	encodeJSON(errlog, &Entry{Severity: Severity_ERROR, Message: s, Labels: nil})
+	encodeJSON(errlog, &Entry{Severity: Severity_ERROR, Message: s})
 }
 
 func jsonErrorf(format string, v ...any) {
-	encodeJSON(errlog, &Entry{Severity: Severity_ERROR, Message: fmt.Sprintf(format, v...), Labels: nil})
+	encodeJSON(errlog, &Entry{Severity: Severity_ERROR, Message: fmt.Sprintf(format, v...)})
 }

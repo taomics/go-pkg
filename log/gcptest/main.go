@@ -21,13 +21,26 @@ const (
 
 func main() {
 	verify := flag.Bool("verify", false, "verify Cloud Logging JSON read from stdin or -input")
+	verifyErrorReportingFlag := flag.Bool("verify-error-reporting", false, "verify Cloud Error Reporting groupStats JSON read from stdin or -error-reporting-input")
 	inputPath := flag.String("input", "", "path to Cloud Logging JSON file (defaults to stdin when -verify is set)")
+	errorReportingInputPath := flag.String("error-reporting-input", "", "path to Error Reporting groupStats JSON file (defaults to stdin when -verify-error-reporting is set)")
+	expectedService := flag.String("service", "go-pkg-log-gcptest", "expected service name for Error Reporting verification")
 
 	flag.Parse()
 
 	if *verify {
 		if err := runVerify(*inputPath, os.Stdin, os.Stdout); err != nil {
 			_, _ = fmt.Fprintf(os.Stderr, "verify failed: %v\n", err)
+
+			os.Exit(1)
+		}
+
+		return
+	}
+
+	if *verifyErrorReportingFlag {
+		if err := runVerifyErrorReporting(*errorReportingInputPath, *expectedService, os.Stdin, os.Stdout); err != nil {
+			_, _ = fmt.Fprintf(os.Stderr, "error reporting verify failed: %v\n", err)
 
 			os.Exit(1)
 		}
@@ -57,12 +70,32 @@ func runVerify(inputPath string, stdin io.Reader, stdout io.Writer) error {
 	return verifyCloudLogging(r, stdout)
 }
 
+func runVerifyErrorReporting(inputPath, service string, stdin io.Reader, stdout io.Writer) error {
+	r := stdin
+
+	if inputPath != "" {
+		f, err := os.Open(inputPath) //nolint:gosec // User-supplied CLI path for local verification.
+		if err != nil {
+			return fmt.Errorf("open error reporting input file: %w", err)
+		}
+
+		defer func() {
+			_ = f.Close()
+		}()
+
+		r = f
+	}
+
+	return verifyErrorReporting(r, stdout, service)
+}
+
 func emitLogs() {
 	emitSeverities()
 	emitLabelComparison()
 	emitStructuredHelpers()
 	emitPlainHelpers()
 	emitMaskedLog()
+	emitErrorReporting()
 }
 
 func emitSeverities() {
@@ -85,7 +118,6 @@ func emitSeverities() {
 		log.Log(&log.Entry{
 			Severity: s.severity,
 			Message:  "[case:severity-" + s.tag + "] severity check",
-			Labels:   nil,
 		})
 	}
 }
@@ -145,4 +177,8 @@ func emitMaskedLog() {
 			"ip":    log.MaskIPAddress("192.0.2.123"),
 		},
 	})
+}
+
+func emitErrorReporting() {
+	log.ErrorWithStack("[case:error-reporting] sample error with stack trace for error reporting")
 }
