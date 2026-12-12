@@ -9,6 +9,7 @@
 3. `EnableStructuredLogging(true)` 時の `Println` / `Printf` / `Errorln` / `Errorf` が `jsonPayload` かつ期待通りの `severity`（`INFO` / `ERROR`）になるか
 4. `EnableStructuredLogging(false)` 時のプレーンテキスト出力（`Lshortfile` 付き）が `textPayload` になるか
 5. `MaskEmail` / `MaskIPAddress` のマスク結果
+6. `log.Entry.StackTrace` による Cloud Error Reporting への自動取り込みとエラーグループ化（Cloud Logging での `stack_trace` 保持および Error Reporting `groupStats` API でのグループ検出）
 
 ※ `Fatalln` / `Fatalf` は `os.Exit(1)` で Job 自体を失敗させるため、この検証バイナリでは実行していません。
 

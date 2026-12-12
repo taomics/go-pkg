@@ -44,6 +44,7 @@ func verifyCloudLogging(r io.Reader, w io.Writer) error {
 
 	failures := checkExpectedCases(entries)
 	failures = append(failures, checkLabelPlacement(entries)...)
+	failures = append(failures, checkStackTrace(entries)...)
 
 	if len(failures) > 0 {
 		_, _ = fmt.Fprintln(w, "\n=== FAILURES ===")
@@ -141,6 +142,7 @@ func checkExpectedCases(entries []cloudLogEntry) []string {
 		{tag: "[case:plain-println]", wantSeverity: defSev, wantJSON: false},
 		{tag: "[case:plain-errorln]", wantSeverity: defSev, wantJSON: false},
 		{tag: "[case:mask]", wantSeverity: infoSev, wantJSON: true},
+		{tag: "[case:error-reporting]", wantSeverity: errSev, wantJSON: true},
 	}
 
 	var failures []string
@@ -274,4 +276,91 @@ func formatJSONPayload(payload map[string]any) string {
 	}
 
 	return string(b)
+}
+
+func checkStackTrace(entries []cloudLogEntry) []string {
+	var failures []string
+
+	entry, ok := findEntryByTag(entries, "[case:error-reporting]")
+	if !ok {
+		return []string{"[case:error-reporting]: entry not found"}
+	}
+
+	st, ok := entry.JSONPayload["stack_trace"].(string)
+	if !ok || st == "" {
+		return []string{fmt.Sprintf("[case:error-reporting]: missing or non-string jsonPayload.stack_trace=%v", entry.JSONPayload["stack_trace"])}
+	}
+
+	if !strings.HasPrefix(st, "goroutine ") || !strings.Contains(st, "main.emitErrorReporting") {
+		failures = append(failures, fmt.Sprintf("[case:error-reporting]: unexpected stack trace content: %q", st))
+	}
+
+	return failures
+}
+
+type errorReportingGroupStatsResponse struct {
+	ErrorGroupStats []errorGroupStat `json:"errorGroupStats"`
+}
+
+type errorGroupStat struct {
+	Group struct {
+		Name    string `json:"name"`
+		GroupID string `json:"groupId"`
+	} `json:"group"`
+	Count          string `json:"count"`
+	Representative struct {
+		Message        string `json:"message"`
+		ServiceContext struct {
+			Service string `json:"service"`
+			Version string `json:"version"`
+		} `json:"serviceContext"`
+	} `json:"representative"`
+}
+
+func verifyErrorReporting(r io.Reader, w io.Writer, expectedService string) error {
+	var resp errorReportingGroupStatsResponse
+	if err := json.NewDecoder(r).Decode(&resp); err != nil {
+		return fmt.Errorf("decode Error Reporting JSON: %w", err)
+	}
+
+	_, _ = fmt.Fprintf(w, "=== ERROR REPORTING GROUP STATS (%d groups) ===\n", len(resp.ErrorGroupStats))
+
+	const expectedTag = "main.emitErrorReporting"
+
+	var matchedGroup *errorGroupStat
+
+	for i := range resp.ErrorGroupStats {
+		stat := &resp.ErrorGroupStats[i]
+		service := stat.Representative.ServiceContext.Service
+		msg := stat.Representative.Message
+		count := stat.Count
+		groupID := stat.Group.GroupID
+
+		_, _ = fmt.Fprintf(
+			w,
+			"%2d. service=%q count=%s groupID=%q message=%q\n",
+			i+1,
+			service,
+			count,
+			groupID,
+			strings.TrimSpace(msg),
+		)
+
+		if service == expectedService && strings.Contains(msg, expectedTag) {
+			matchedGroup = stat
+		}
+	}
+
+	if matchedGroup == nil {
+		return fmt.Errorf("no Error Reporting group found for service=%q containing function %q in message/stack trace", expectedService, expectedTag)
+	}
+
+	_, _ = fmt.Fprintf(
+		w,
+		"\n=== RESULT: ERROR REPORTING CHECK PASSED (groupID=%s, count=%s) ===\n",
+		matchedGroup.Group.GroupID,
+		matchedGroup.Count,
+	)
+
+	return nil
 }
