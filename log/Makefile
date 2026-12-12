@@ -1,7 +1,8 @@
 all: lint test
 
 lint:
-	golangci-lint run --config ../.golangci.yml
+	golangci-lint run --config ../.golangci.yml --fix
+	go run golang.org/x/vuln/cmd/govulncheck@latest ./...
 
 test:
-	go test -v ./...
+	go test -race -v -run=$(TEST) ./... 
