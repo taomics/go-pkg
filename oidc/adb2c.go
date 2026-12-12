@@ -12,20 +12,26 @@ import (
 )
 
 const (
+	adb2cCommonTenant           = "common"
 	adb2cDefaultAuthorityDomain = "login.microsoftonline.com"
 	adb2cAuthorityDomainSuffix  = ".b2clogin.com"
 	adb2cTenantSuffix           = ".onmicrosoft.com"
 	adb2cConfigurationURISuffix = "/v2.0/.well-known/openid-configuration"
 	adb2cEmailKey               = "preferred_username"
 	adb2cEmailsKey              = "emails"
+	maxTenantNameLen            = 63
+	maxPolicyNameLen            = 128
 )
 
-var adb2cIssuerRegex = regexp.MustCompile(`^https://(login.microsoftonline.com|[a-zA-Z0-9-]+\.b2clogin\.com)/`)
+var (
+	adb2cIssuerRegex = regexp.MustCompile(`^https://(login\.microsoftonline\.com|[a-zA-Z0-9-]+\.b2clogin\.com)/`)
+	uuidRegex        = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
+)
 
 func adb2cEmail(t jwt.Token) (string, error) {
 	if v, err := jwt.Get[string](t, adb2cEmailKey); err == nil {
-		if err := validateEmailValue(v); err == nil {
-			return v, nil
+		if valid, err := validateEmail(v); err == nil {
+			return valid, nil
 		}
 	}
 
@@ -34,26 +40,91 @@ func adb2cEmail(t jwt.Token) (string, error) {
 		return "", fmt.Errorf("there is no email in token: %w", err)
 	}
 
-	var emails []string
-
-	switch val := raw.(type) {
-	case []string:
-		emails = val
-	case []any:
-		for _, item := range val {
-			if s, ok := item.(string); ok {
-				emails = append(emails, s)
-			}
-		}
-	}
-
-	for _, email := range emails {
-		if err := validateEmailValue(email); err == nil {
-			return email, nil
+	for _, addr := range extractStringSlice(raw) {
+		if valid, err := validateEmail(addr); err == nil {
+			return valid, nil
 		}
 	}
 
 	return "", errors.New("there is no valid email in token")
+}
+
+func extractStringSlice(raw any) []string {
+	switch val := raw.(type) {
+	case []string:
+		return val
+	case []any:
+		res := make([]string, 0, len(val))
+		for _, item := range val {
+			if s, ok := item.(string); ok {
+				res = append(res, s)
+			}
+		}
+
+		return res
+	default:
+		return nil
+	}
+}
+
+func isValidADB2CTenant(tenant string) bool {
+	if tenant == "" || len(tenant) > maxTenantNameLen {
+		return false
+	}
+
+	if tenant[0] == '-' || tenant[len(tenant)-1] == '-' {
+		return false
+	}
+
+	return strings.IndexFunc(tenant, func(r rune) bool {
+		return !isADB2CTenantRune(r)
+	}) == -1
+}
+
+func isADB2CTenantRune(r rune) bool {
+	if r >= 'a' && r <= 'z' {
+		return true
+	}
+
+	if r >= 'A' && r <= 'Z' {
+		return true
+	}
+
+	if r >= '0' && r <= '9' {
+		return true
+	}
+
+	return r == '-'
+}
+
+func isValidUUID(s string) bool {
+	return uuidRegex.MatchString(s)
+}
+
+func isADB2CWellKnownTenant(tenant string) bool {
+	switch tenant {
+	case adb2cCommonTenant, "organizations", "consumers":
+		return true
+	default:
+		return false
+	}
+}
+
+func matchADB2CIssuer(tenant, iss string) bool {
+	u, err := parseHTTPSURL(iss)
+	if err != nil {
+		return false
+	}
+
+	if !strings.HasPrefix(u.Path, "/") {
+		return false
+	}
+
+	if isADB2CWellKnownTenant(tenant) {
+		return strings.EqualFold(u.Host, adb2cDefaultAuthorityDomain)
+	}
+
+	return strings.EqualFold(u.Host, tenant+adb2cAuthorityDomainSuffix)
 }
 
 // makeADB2CConfigurationURI builds the URI for the OpenID Configuration document.
@@ -82,32 +153,26 @@ func adb2cEmail(t jwt.Token) (string, error) {
 //
 // Therefore, this function needs to manually set the tenant and policy values.
 func makeADB2CConfigurationURI(tenant string, token jwt.Token) (string, error) {
+	if !isValidADB2CTenant(tenant) {
+		return "", errors.New("invalid adb2c tenant")
+	}
+
 	policy, err := extractADB2CPolicy(token)
 	if err != nil {
 		return "", err
 	}
 
-	if tenant == "" && policy != "" {
-		return "", errors.New("not support specifying only policy")
-	}
-
-	if tenant == "" {
-		tenant = "common"
-	}
-
 	u := new(url.URL)
-	u.Scheme = "https"
+	u.Scheme = httpsScheme
 
-	switch tenant {
-	case "common", "organizations", "consumers":
+	if isADB2CWellKnownTenant(tenant) {
 		if policy != "" {
 			return "", fmt.Errorf("not support specifying policy for %q", tenant)
 		}
 
 		u.Host = adb2cDefaultAuthorityDomain
 		u.Path = "/" + tenant
-
-	default:
+	} else {
 		u.Host = tenant + adb2cAuthorityDomainSuffix
 		u.Path = "/" + tenant + adb2cTenantSuffix
 
@@ -119,15 +184,15 @@ func makeADB2CConfigurationURI(tenant string, token jwt.Token) (string, error) {
 	u.Path += adb2cConfigurationURISuffix
 	cfguri := u.String()
 
-	if _, err := url.Parse(cfguri); err != nil {
-		return "", fmt.Errorf("invalid url: %s", cfguri)
+	if err := validateHTTPSURL(cfguri); err != nil {
+		return "", fmt.Errorf("invalid url: %w", err)
 	}
 
 	return cfguri, nil
 }
 
 func isSafePolicyName(s string) bool {
-	if s == "" {
+	if s == "" || len(s) > maxPolicyNameLen {
 		return false
 	}
 

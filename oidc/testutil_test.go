@@ -3,34 +3,49 @@ package oidc //nolint:testpackage
 import (
 	"context"
 	"log"
+	"time"
 )
 
 var (
-	Export_validateAudience          = validateAudience
 	Export_appleConfigurationURI     = appleConfigurationURI
 	Export_googleConfigurationURI    = googleConfigurationURI
 	Export_makeADB2CConfigurationURI = makeADB2CConfigurationURI
-
-	// Deprecated: Use Export_appleConfigurationURI instead.
-	Export_appleCoinfigurationURI = appleConfigurationURI
-	// Deprecated: Use Export_googleConfigurationURI instead.
-	Export_googleCoinfigurationURI = googleConfigurationURI
 )
 
-func CheckCache(cfguri string) bool {
-	muxPM.RLock()
-	defer muxPM.RUnlock()
+func CheckCache(v *Verifier, cfguri string) bool {
+	v.muMeta.RLock()
+	entry, ok := v.metaCache[cfguri]
+	v.muMeta.RUnlock()
 
-	cfg, ok := cacheProviderMeta[cfguri]
 	if !ok {
-		log.Printf("cacheProviderMeta: %s not found in cache", cfguri)
+		log.Printf("metaCache: %s not found in cache", cfguri)
 		return false
 	}
 
-	cache, err := getJWKCache()
-	if err != nil {
-		return false
+	return v.jwkCache.IsRegistered(context.Background(), entry.meta.JWKSURI)
+}
+
+func SetMetaCacheConfigForTest(v *Verifier, ttl time.Duration, maxEntries int) {
+	v.muMeta.Lock()
+	v.metaTTL = ttl
+	v.maxMetaCache = maxEntries
+	v.muMeta.Unlock()
+}
+
+func StoreMetadataForTest(v *Verifier, cfguri string, meta *ProviderMetadata, now time.Time) {
+	v.muMeta.Lock()
+	v.storeMetadataLocked(cfguri, meta, now)
+	v.muMeta.Unlock()
+}
+
+func MetaCacheKeys(v *Verifier) []string {
+	v.muMeta.RLock()
+	defer v.muMeta.RUnlock()
+
+	keys := make([]string, 0, len(v.metaCache))
+	for k := range v.metaCache {
+		keys = append(keys, k)
 	}
 
-	return cache.IsRegistered(context.Background(), cfg.JWKSURI)
+	return keys
 }
