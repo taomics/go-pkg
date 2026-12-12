@@ -236,19 +236,31 @@ func parseHTTPSURL(raw string) (*url.URL, error) {
 		return nil, fmt.Errorf("invalid url: %w", err)
 	}
 
-	if u.Scheme != httpsScheme {
-		return nil, errors.New("must use https scheme")
-	}
-
-	if u.Host == "" {
-		return nil, errors.New("must contain host")
-	}
-
-	if u.User != nil {
-		return nil, errors.New("must not contain userinfo")
+	if err := validateParsedHTTPSURL(u); err != nil {
+		return nil, err
 	}
 
 	return u, nil
+}
+
+func validateParsedHTTPSURL(u *url.URL) error {
+	if u == nil {
+		return errors.New("invalid url: nil")
+	}
+
+	if u.Scheme != httpsScheme {
+		return errors.New("must use https scheme")
+	}
+
+	if u.Host == "" {
+		return errors.New("must contain host")
+	}
+
+	if u.User != nil {
+		return errors.New("must not contain userinfo")
+	}
+
+	return nil
 }
 
 func validateOptionalWebURL(raw string) error {

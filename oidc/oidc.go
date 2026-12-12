@@ -198,7 +198,7 @@ func httpsOnlyCheckRedirect(req *http.Request, via []*http.Request) error {
 		return fmt.Errorf("stopped after %d redirects", maxRedirects)
 	}
 
-	if err := validateHTTPSURL(req.URL.String()); err != nil {
+	if err := validateParsedHTTPSURL(req.URL); err != nil {
 		return fmt.Errorf("redirect target rejected: %w", err)
 	}
 

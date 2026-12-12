@@ -4,6 +4,7 @@ SRC := $(shell find . -name '*.go')
 
 lint:
 	golangci-lint run --config ../.golangci.yml --fix
+	golangci-lint run --config ../.golangci.yml --fix --build-tags=integration
 	go run golang.org/x/vuln/cmd/govulncheck@latest ./...
 
 # Run all tests, including live network integration tests (requires internet)

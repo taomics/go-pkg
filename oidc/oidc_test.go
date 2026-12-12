@@ -247,8 +247,7 @@ func TestVerifier_Parse(t *testing.T) {
 	ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/.well-known/openid-configuration":
-			w.Header().Set("Content-Type", "application/json")
-			_ = json.NewEncoder(w).Encode(map[string]any{
+			writeJSON(w, map[string]any{
 				"issuer":                                "https://issuer.example.com",
 				"jwks_uri":                              "https://" + r.Host + "/jwks.json",
 				"id_token_signing_alg_values_supported": []string{"RS256"},
@@ -258,8 +257,7 @@ func TestVerifier_Parse(t *testing.T) {
 				"authorization_endpoint":                "https://" + r.Host + "/auth",
 			})
 		case "/jwks.json":
-			w.Header().Set("Content-Type", "application/json")
-			_ = json.NewEncoder(w).Encode(jwks)
+			writeJSON(w, jwks)
 		default:
 			http.NotFound(w, r)
 		}
@@ -498,7 +496,7 @@ func TestVerifier_Parse(t *testing.T) {
 
 			switch r.URL.Path {
 			case "/.well-known/openid-configuration":
-				_ = json.NewEncoder(w).Encode(map[string]any{
+				writeJSON(w, map[string]any{
 					"issuer":                                "https://oct.example.com",
 					"jwks_uri":                              "https://" + r.Host + "/jwks.json",
 					"id_token_signing_alg_values_supported": []string{"RS256"},
@@ -508,7 +506,7 @@ func TestVerifier_Parse(t *testing.T) {
 					"authorization_endpoint":                "https://" + r.Host + "/auth",
 				})
 			case "/jwks.json":
-				_ = json.NewEncoder(w).Encode(octJWKS)
+				writeJSON(w, octJWKS)
 			default:
 				http.NotFound(w, r)
 			}
@@ -544,8 +542,7 @@ func TestVerifier_Parse(t *testing.T) {
 		errorTs := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			switch r.URL.Path {
 			case "/.well-known/openid-configuration":
-				w.Header().Set("Content-Type", "application/json")
-				_ = json.NewEncoder(w).Encode(map[string]any{
+				writeJSON(w, map[string]any{
 					"issuer":                                "https://issuer.example.com",
 					"jwks_uri":                              "https://" + r.Host + "/jwks.json",
 					"id_token_signing_alg_values_supported": []string{"RS256"},
@@ -783,7 +780,7 @@ func TestVerifier_Parse(t *testing.T) {
 
 			switch r.URL.Path {
 			case "/.well-known/openid-configuration":
-				_ = json.NewEncoder(w).Encode(map[string]any{
+				writeJSON(w, map[string]any{
 					"issuer":                                "https://enc-only.example.com",
 					"jwks_uri":                              "https://" + r.Host + "/jwks.json",
 					"id_token_signing_alg_values_supported": []string{"RS256"},
@@ -793,7 +790,7 @@ func TestVerifier_Parse(t *testing.T) {
 					"authorization_endpoint":                "https://" + r.Host + "/auth",
 				})
 			case "/jwks.json":
-				_ = json.NewEncoder(w).Encode(encJWKS)
+				writeJSON(w, encJWKS)
 			default:
 				http.NotFound(w, r)
 			}
@@ -869,7 +866,7 @@ func TestVerifier_ConcurrentColdStart(t *testing.T) {
 
 		switch r.URL.Path {
 		case "/.well-known/openid-configuration":
-			_ = json.NewEncoder(w).Encode(map[string]any{
+			writeJSON(w, map[string]any{
 				"issuer":                                "https://concurrent.example.com",
 				"jwks_uri":                              "https://" + r.Host + "/jwks.json",
 				"id_token_signing_alg_values_supported": []string{"RS256"},
@@ -944,7 +941,7 @@ func TestVerifier_SlowProviderDoesNotBlockOtherProvider(t *testing.T) {
 
 		switch r.URL.Path {
 		case "/.well-known/openid-configuration":
-			_ = json.NewEncoder(w).Encode(map[string]any{
+			writeJSON(w, map[string]any{
 				"issuer":                                "https://fast.example.com",
 				"jwks_uri":                              "https://" + r.Host + "/jwks.json",
 				"id_token_signing_alg_values_supported": []string{"RS256"},
@@ -966,7 +963,7 @@ func TestVerifier_SlowProviderDoesNotBlockOtherProvider(t *testing.T) {
 
 		switch r.URL.Path {
 		case "/.well-known/openid-configuration":
-			_ = json.NewEncoder(w).Encode(map[string]any{
+			writeJSON(w, map[string]any{
 				"issuer":                                "https://slow.example.com",
 				"jwks_uri":                              "https://" + r.Host + "/jwks.json",
 				"id_token_signing_alg_values_supported": []string{"RS256"},
@@ -1062,6 +1059,14 @@ type testRoundTripper func(req *http.Request) (*http.Response, error)
 
 func (f testRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
 	return f(req)
+}
+
+func writeJSON(w http.ResponseWriter, v any) {
+	w.Header().Set("Content-Type", "application/json")
+
+	if err := json.NewEncoder(w).Encode(v); err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+	}
 }
 
 func mustMakeJWKSJSON(t *testing.T, key jwk.Key) string {
@@ -1801,7 +1806,7 @@ func TestVerifier_Parse_MLDSA(t *testing.T) {
 
 				switch r.URL.Path {
 				case "/.well-known/openid-configuration":
-					_ = json.NewEncoder(w).Encode(map[string]any{
+					writeJSON(w, map[string]any{
 						"issuer":                                "https://mldsa.example.com",
 						"jwks_uri":                              "https://" + r.Host + "/jwks.json",
 						"id_token_signing_alg_values_supported": []string{tc.alg.String()},
@@ -1898,7 +1903,7 @@ func TestVerifier_UnknownKtyInJWKS(t *testing.T) {
 
 			switch r.URL.Path {
 			case "/.well-known/openid-configuration":
-				_ = json.NewEncoder(w).Encode(map[string]any{
+				writeJSON(w, map[string]any{
 					"issuer":                                "https://mixed-kty.example.com",
 					"jwks_uri":                              "https://" + r.Host + "/jwks.json",
 					"id_token_signing_alg_values_supported": []string{"RS256"},
@@ -1943,7 +1948,7 @@ func TestVerifier_UnknownKtyInJWKS(t *testing.T) {
 
 			switch r.URL.Path {
 			case "/.well-known/openid-configuration":
-				_ = json.NewEncoder(w).Encode(map[string]any{
+				writeJSON(w, map[string]any{
 					"issuer":                                "https://unknown-only.example.com",
 					"jwks_uri":                              "https://" + r.Host + "/jwks.json",
 					"id_token_signing_alg_values_supported": []string{"RS256"},
