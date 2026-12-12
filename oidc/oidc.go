@@ -134,11 +134,17 @@ func WithAzureADB2C(tenant string, audiences ...string) VerifierOption {
 
 // WithProvider registers a custom OIDC provider by its OpenID Connect Discovery configuration URI
 // and the expected audiences.
-// The cfgURI must use the https scheme and at least one non-empty audience must be provided.
+// The cfgURI must use the https scheme, end with "/.well-known/openid-configuration"
+// per OpenID Connect Discovery 1.0 Section 4.1, and at least one non-empty audience must be provided.
 func WithProvider(cfgURI string, audiences ...string) VerifierOption {
 	return func(c *verifierConfig) {
 		if err := validateHTTPSURL(cfgURI); err != nil {
 			c.errs = append(c.errs, fmt.Errorf("custom provider cfgURI: %w", err))
+			return
+		}
+
+		if !strings.HasSuffix(cfgURI, openIDConfigSuffix) {
+			c.errs = append(c.errs, fmt.Errorf("custom provider cfgURI: must end with %q", openIDConfigSuffix))
 			return
 		}
 
@@ -544,7 +550,7 @@ func (v *Verifier) resolveProvider(ctx context.Context, iss string, token jwt.To
 		return p, cfg, nil
 	}
 
-	return v.resolveCustomProvider(ctx, iss)
+	return v.resolveCustomProvider(ctx, iss, token)
 }
 
 func (v *Verifier) resolveBuiltinProvider(ctx context.Context, iss string, token jwt.Token) (*providerConfig, *ProviderMetadata, bool, error) {
@@ -576,20 +582,7 @@ func (v *Verifier) resolveBuiltinProvider(ctx context.Context, iss string, token
 	return nil, nil, false, nil
 }
 
-func (v *Verifier) resolveCustomProvider(ctx context.Context, iss string) (*providerConfig, *ProviderMetadata, error) {
-	// Pass 1: check already-cached custom providers without any network I/O.
-	for i := range v.providers {
-		p := &v.providers[i]
-		if p.kind != providerCustom {
-			continue
-		}
-
-		if cfg, ok := v.lookupCachedMetadata(p.cfgURI); ok && cfg.Issuer == iss {
-			return p, cfg, nil
-		}
-	}
-
-	// Pass 2: prefer an uncached custom provider whose discovery URI matches iss.
+func (v *Verifier) resolveCustomProvider(ctx context.Context, iss string, token jwt.Token) (*providerConfig, *ProviderMetadata, error) {
 	normalizedIss := strings.TrimSuffix(iss, "/")
 
 	for i := range v.providers {
@@ -602,50 +595,17 @@ func (v *Verifier) resolveCustomProvider(ctx context.Context, iss string) (*prov
 			continue
 		}
 
+		aud, _ := token.Audience()
+		if err := validateAudience(aud, p.audiences); err != nil {
+			return nil, nil, err
+		}
+
 		cfg, err := v.fetchProviderMetadata(ctx, p.cfgURI)
 		if err != nil {
 			return nil, nil, err
 		}
 
-		if cfg.Issuer == iss {
-			return p, cfg, nil
-		}
-	}
-
-	// Pass 3: fall back to remaining uncached custom providers.
-	return v.resolveUncachedCustomProviders(ctx, iss, normalizedIss)
-}
-
-func (v *Verifier) resolveUncachedCustomProviders(ctx context.Context, iss, normalizedIss string) (*providerConfig, *ProviderMetadata, error) {
-	var lastFetchErr error
-
-	for i := range v.providers {
-		p := &v.providers[i]
-		if p.kind != providerCustom {
-			continue
-		}
-
-		if _, cached := v.lookupCachedMetadata(p.cfgURI); cached {
-			continue
-		}
-
-		if strings.TrimSuffix(p.cfgURI, openIDConfigSuffix) == normalizedIss {
-			continue
-		}
-
-		cfg, err := v.fetchProviderMetadata(ctx, p.cfgURI)
-		if err != nil {
-			lastFetchErr = err
-			continue
-		}
-
-		if cfg.Issuer == iss {
-			return p, cfg, nil
-		}
-	}
-
-	if lastFetchErr != nil {
-		return nil, nil, lastFetchErr
+		return p, cfg, nil
 	}
 
 	return nil, nil, fmt.Errorf("not supported issuer: %q", iss)

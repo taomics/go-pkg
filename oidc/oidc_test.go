@@ -145,6 +145,11 @@ func TestNewVerifier(t *testing.T) {
 			expectErr: true,
 		},
 		{
+			name:      "custom provider without well-known suffix",
+			opts:      []oidc.VerifierOption{oidc.WithProvider("https://issuer.example.com/custom-config", "aud")},
+			expectErr: true,
+		},
+		{
 			name:      "custom provider without audience",
 			opts:      []oidc.VerifierOption{oidc.WithProvider("https://issuer.example.com/.well-known/openid-configuration")},
 			expectErr: true,
@@ -249,7 +254,7 @@ func TestVerifier_Parse(t *testing.T) {
 		switch r.URL.Path {
 		case "/.well-known/openid-configuration":
 			writeJSON(w, map[string]any{
-				"issuer":                                "https://issuer.example.com",
+				"issuer":                                "https://" + r.Host,
 				"jwks_uri":                              "https://" + r.Host + "/jwks.json",
 				"id_token_signing_alg_values_supported": []string{"RS256"},
 				"subject_types_supported":               []string{"public"},
@@ -290,7 +295,7 @@ func TestVerifier_Parse(t *testing.T) {
 
 		v := newTestVerifier(t)
 
-		token, err := newJws(key, jwa.RS256(), "https://issuer.example.com", "test-audience", time.Hour, nil)
+		token, err := newJws(key, jwa.RS256(), ts.URL, "test-audience", time.Hour, nil)
 		if err != nil {
 			t.Fatalf("failed to create JWS: %v", err)
 		}
@@ -301,8 +306,8 @@ func TestVerifier_Parse(t *testing.T) {
 		}
 
 		iss, _ := parsed.Issuer()
-		if iss != "https://issuer.example.com" {
-			t.Errorf("issuer mismatch: got %q, want %q", iss, "https://issuer.example.com")
+		if iss != ts.URL {
+			t.Errorf("issuer mismatch: got %q, want %q", iss, ts.URL)
 		}
 	})
 
@@ -311,7 +316,7 @@ func TestVerifier_Parse(t *testing.T) {
 
 		v := newTestVerifier(t)
 
-		token, err := newJws(key, jwa.RS256(), "https://issuer.example.com", "second-audience", time.Hour, nil)
+		token, err := newJws(key, jwa.RS256(), ts.URL, "second-audience", time.Hour, nil)
 		if err != nil {
 			t.Fatalf("failed to create JWS: %v", err)
 		}
@@ -331,7 +336,7 @@ func TestVerifier_Parse(t *testing.T) {
 			t.Fatalf("failed to create wrong key: %v", err)
 		}
 
-		token, err := newJws(wrongKey, jwa.RS256(), "https://issuer.example.com", "test-audience", time.Hour, nil)
+		token, err := newJws(wrongKey, jwa.RS256(), ts.URL, "test-audience", time.Hour, nil)
 		if err != nil {
 			t.Fatalf("failed to create JWS: %v", err)
 		}
@@ -346,7 +351,7 @@ func TestVerifier_Parse(t *testing.T) {
 
 		v := newTestVerifier(t)
 
-		token, err := newJws(key, jwa.RS256(), "https://issuer.example.com", "test-audience", -time.Hour, nil)
+		token, err := newJws(key, jwa.RS256(), ts.URL, "test-audience", -time.Hour, nil)
 		if err != nil {
 			t.Fatalf("failed to create JWS: %v", err)
 		}
@@ -361,7 +366,7 @@ func TestVerifier_Parse(t *testing.T) {
 
 		v := newTestVerifier(t)
 
-		token, err := newJws(key, jwa.RS256(), "https://issuer.example.com", "test-audience", 30*time.Second, nil)
+		token, err := newJws(key, jwa.RS256(), ts.URL, "test-audience", 30*time.Second, nil)
 		if err != nil {
 			t.Fatalf("failed to create JWS: %v", err)
 		}
@@ -376,7 +381,7 @@ func TestVerifier_Parse(t *testing.T) {
 
 		v := newTestVerifier(t)
 
-		token, err := newJws(key, jwa.RS256(), "https://issuer.example.com", "test-audience", time.Hour, map[string]any{
+		token, err := newJws(key, jwa.RS256(), ts.URL, "test-audience", time.Hour, map[string]any{
 			jwt.NotBeforeKey: time.Now().Add(10 * time.Second),
 		})
 		if err != nil {
@@ -393,7 +398,7 @@ func TestVerifier_Parse(t *testing.T) {
 
 		v := newTestVerifier(t)
 
-		token, err := newJws(key, jwa.RS256(), "https://issuer.example.com", "test-audience", time.Hour, map[string]any{
+		token, err := newJws(key, jwa.RS256(), ts.URL, "test-audience", time.Hour, map[string]any{
 			jwt.NotBeforeKey: time.Now().Add(2 * time.Minute),
 		})
 		if err != nil {
@@ -410,7 +415,7 @@ func TestVerifier_Parse(t *testing.T) {
 
 		v := newTestVerifier(t)
 
-		token, err := newJws(key, jwa.RS256(), "https://issuer.example.com", "wrong-audience", time.Hour, nil)
+		token, err := newJws(key, jwa.RS256(), ts.URL, "wrong-audience", time.Hour, nil)
 		if err != nil {
 			t.Fatalf("failed to create JWS: %v", err)
 		}
@@ -447,7 +452,7 @@ func TestVerifier_Parse(t *testing.T) {
 
 		_ = rs384Key.Set(jwk.AlgorithmKey, jwa.RS384())
 
-		token, err := newJws(rs384Key, jwa.RS384(), "https://issuer.example.com", "test-audience", time.Hour, nil)
+		token, err := newJws(rs384Key, jwa.RS384(), ts.URL, "test-audience", time.Hour, nil)
 		if err != nil {
 			t.Fatalf("failed to create JWS: %v", err)
 		}
@@ -469,7 +474,7 @@ func TestVerifier_Parse(t *testing.T) {
 
 		_ = symKey.Set(jwk.KeyIDKey, testKeyID)
 
-		token, err := newJws(symKey, jwa.HS256(), "https://issuer.example.com", "test-audience", time.Hour, nil)
+		token, err := newJws(symKey, jwa.HS256(), ts.URL, "test-audience", time.Hour, nil)
 		if err != nil {
 			t.Fatalf("failed to create HS256 JWS: %v", err)
 		}
@@ -498,7 +503,7 @@ func TestVerifier_Parse(t *testing.T) {
 			switch r.URL.Path {
 			case "/.well-known/openid-configuration":
 				writeJSON(w, map[string]any{
-					"issuer":                                "https://oct.example.com",
+					"issuer":                                "https://" + r.Host,
 					"jwks_uri":                              "https://" + r.Host + "/jwks.json",
 					"id_token_signing_alg_values_supported": []string{"RS256"},
 					"subject_types_supported":               []string{"public"},
@@ -524,7 +529,7 @@ func TestVerifier_Parse(t *testing.T) {
 
 		defer func() { _ = v.Shutdown(context.Background()) }()
 
-		token, err := newJws(key, jwa.RS256(), "https://oct.example.com", "test-audience", time.Hour, nil)
+		token, err := newJws(key, jwa.RS256(), octTs.URL, "test-audience", time.Hour, nil)
 		if err != nil {
 			t.Fatalf("failed to create JWS: %v", err)
 		}
@@ -544,7 +549,7 @@ func TestVerifier_Parse(t *testing.T) {
 			switch r.URL.Path {
 			case "/.well-known/openid-configuration":
 				writeJSON(w, map[string]any{
-					"issuer":                                "https://issuer.example.com",
+					"issuer":                                "https://" + r.Host,
 					"jwks_uri":                              "https://" + r.Host + "/jwks.json",
 					"id_token_signing_alg_values_supported": []string{"RS256"},
 					"subject_types_supported":               []string{"public"},
@@ -570,7 +575,7 @@ func TestVerifier_Parse(t *testing.T) {
 
 		defer func() { _ = v.Shutdown(context.Background()) }()
 
-		token, err := newJws(key, jwa.RS256(), "https://issuer.example.com", "test-audience", time.Hour, nil)
+		token, err := newJws(key, jwa.RS256(), errorTs.URL, "test-audience", time.Hour, nil)
 		if err != nil {
 			t.Fatalf("failed to create JWS: %v", err)
 		}
@@ -585,7 +590,7 @@ func TestVerifier_Parse(t *testing.T) {
 
 		largeTs := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write([]byte(`{"issuer": "https://issuer.example.com", "dummy": "` + strings.Repeat("A", 1024*1024+10) + `"}`))
+			_, _ = w.Write([]byte(`{"issuer": "https://large.example.com", "dummy": "` + strings.Repeat("A", 1024*1024+10) + `"}`))
 		}))
 		defer largeTs.Close()
 
@@ -599,7 +604,7 @@ func TestVerifier_Parse(t *testing.T) {
 
 		defer func() { _ = v.Shutdown(context.Background()) }()
 
-		token, err := newJws(key, jwa.RS256(), "https://issuer.example.com", "test-audience", time.Hour, nil)
+		token, err := newJws(key, jwa.RS256(), largeTs.URL, "test-audience", time.Hour, nil)
 		if err != nil {
 			t.Fatalf("failed to create JWS: %v", err)
 		}
@@ -627,7 +632,7 @@ func TestVerifier_Parse(t *testing.T) {
 
 		defer func() { _ = v.Shutdown(context.Background()) }()
 
-		token, err := newJws(key, jwa.RS256(), "https://issuer.example.com", "test-audience", time.Hour, nil)
+		token, err := newJws(key, jwa.RS256(), redirTs.URL, "test-audience", time.Hour, nil)
 		if err != nil {
 			t.Fatalf("failed to create JWS: %v", err)
 		}
@@ -649,7 +654,7 @@ func TestVerifier_Parse(t *testing.T) {
 
 		_ = noKidKey.Remove(jwk.KeyIDKey)
 
-		token, err := newJws(noKidKey, jwa.RS256(), "https://issuer.example.com", "test-audience", time.Hour, nil)
+		token, err := newJws(noKidKey, jwa.RS256(), ts.URL, "test-audience", time.Hour, nil)
 		if err != nil {
 			t.Fatalf("failed to create JWS: %v", err)
 		}
@@ -670,7 +675,7 @@ func TestVerifier_Parse(t *testing.T) {
 		// {"typ":"JWT","kid":"test-kid"}
 		header := "eyJ0eXAiOiJKV1QiLCJraWQiOiJ0ZXN0LWtpZCJ9"
 
-		validToken, err := newJws(key, jwa.RS256(), "https://issuer.example.com", "test-audience", time.Hour, nil)
+		validToken, err := newJws(key, jwa.RS256(), ts.URL, "test-audience", time.Hour, nil)
 		if err != nil {
 			t.Fatalf("failed to create JWS: %v", err)
 		}
@@ -708,7 +713,7 @@ func TestVerifier_Parse(t *testing.T) {
 		v := newTestVerifier(t)
 
 		tok := jwt.New()
-		_ = tok.Set(jwt.IssuerKey, "https://issuer.example.com")
+		_ = tok.Set(jwt.IssuerKey, ts.URL)
 		_ = tok.Set(jwt.AudienceKey, "test-audience")
 		_ = tok.Set(jwt.SubjectKey, "test-subject")
 		_ = tok.Set(jwt.ExpirationKey, time.Now().Add(time.Hour))
@@ -731,7 +736,7 @@ func TestVerifier_Parse(t *testing.T) {
 
 		v := newTestVerifier(t)
 
-		payload := []byte(`{"iss":"https://issuer.example.com","aud":"test-audience","sub":"s","exp":4102444800}`)
+		payload := []byte(`{"iss":"` + ts.URL + `","aud":"test-audience","sub":"s","exp":4102444800}`)
 
 		signedJSON, err := jws.Sign(payload, jws.WithKey(jwa.RS256(), key), jws.WithJSON())
 		if err != nil {
@@ -749,7 +754,7 @@ func TestVerifier_Parse(t *testing.T) {
 		v := newTestVerifier(t)
 
 		tok := jwt.New()
-		_ = tok.Set(jwt.IssuerKey, "https://issuer.example.com")
+		_ = tok.Set(jwt.IssuerKey, ts.URL)
 		_ = tok.Set(jwt.AudienceKey, "test-audience")
 		_ = tok.Set(jwt.ExpirationKey, time.Now().Add(time.Hour))
 
@@ -782,7 +787,7 @@ func TestVerifier_Parse(t *testing.T) {
 			switch r.URL.Path {
 			case "/.well-known/openid-configuration":
 				writeJSON(w, map[string]any{
-					"issuer":                                "https://enc-only.example.com",
+					"issuer":                                "https://" + r.Host,
 					"jwks_uri":                              "https://" + r.Host + "/jwks.json",
 					"id_token_signing_alg_values_supported": []string{"RS256"},
 					"subject_types_supported":               []string{"public"},
@@ -808,7 +813,7 @@ func TestVerifier_Parse(t *testing.T) {
 
 		defer func() { _ = v.Shutdown(context.Background()) }()
 
-		token, err := newJws(key, jwa.RS256(), "https://enc-only.example.com", "test-audience", time.Hour, nil)
+		token, err := newJws(key, jwa.RS256(), encTs.URL, "test-audience", time.Hour, nil)
 		if err != nil {
 			t.Fatalf("newJws: %v", err)
 		}
@@ -841,7 +846,7 @@ func TestVerifier_Parse(t *testing.T) {
 
 		defer func() { _ = v.Shutdown(context.Background()) }()
 
-		token, err := newJws(key, jwa.RS256(), "https://issuer.example.com", "test-audience", time.Hour, nil)
+		token, err := newJws(key, jwa.RS256(), redirTs.URL, "test-audience", time.Hour, nil)
 		if err != nil {
 			t.Fatalf("newJws: %v", err)
 		}
@@ -868,7 +873,7 @@ func TestVerifier_ConcurrentColdStart(t *testing.T) {
 		switch r.URL.Path {
 		case "/.well-known/openid-configuration":
 			writeJSON(w, map[string]any{
-				"issuer":                                "https://concurrent.example.com",
+				"issuer":                                "https://" + r.Host,
 				"jwks_uri":                              "https://" + r.Host + "/jwks.json",
 				"id_token_signing_alg_values_supported": []string{"RS256"},
 				"subject_types_supported":               []string{"public"},
@@ -896,7 +901,7 @@ func TestVerifier_ConcurrentColdStart(t *testing.T) {
 
 	defer func() { _ = v.Shutdown(context.Background()) }()
 
-	token, err := newJws(key, jwa.RS256(), "https://concurrent.example.com", "test-audience", time.Hour, nil)
+	token, err := newJws(key, jwa.RS256(), ts.URL, "test-audience", time.Hour, nil)
 	if err != nil {
 		t.Fatalf("newJws: %v", err)
 	}
@@ -943,7 +948,7 @@ func TestVerifier_SlowProviderDoesNotBlockOtherProvider(t *testing.T) {
 		switch r.URL.Path {
 		case "/.well-known/openid-configuration":
 			writeJSON(w, map[string]any{
-				"issuer":                                "https://fast.example.com",
+				"issuer":                                "https://" + r.Host,
 				"jwks_uri":                              "https://" + r.Host + "/jwks.json",
 				"id_token_signing_alg_values_supported": []string{"RS256"},
 				"subject_types_supported":               []string{"public"},
@@ -965,7 +970,7 @@ func TestVerifier_SlowProviderDoesNotBlockOtherProvider(t *testing.T) {
 		switch r.URL.Path {
 		case "/.well-known/openid-configuration":
 			writeJSON(w, map[string]any{
-				"issuer":                                "https://slow.example.com",
+				"issuer":                                "https://" + r.Host,
 				"jwks_uri":                              "https://" + r.Host + "/jwks.json",
 				"id_token_signing_alg_values_supported": []string{"RS256"},
 				"subject_types_supported":               []string{"public"},
@@ -1006,12 +1011,12 @@ func TestVerifier_SlowProviderDoesNotBlockOtherProvider(t *testing.T) {
 
 	defer func() { _ = v.Shutdown(context.Background()) }()
 
-	fastTok, err := newJws(key, jwa.RS256(), "https://fast.example.com", "fast-aud", time.Hour, nil)
+	fastTok, err := newJws(key, jwa.RS256(), fastTs.URL, "fast-aud", time.Hour, nil)
 	if err != nil {
 		t.Fatalf("newJws fast: %v", err)
 	}
 
-	slowTok, err := newJws(key, jwa.RS256(), "https://slow.example.com", "slow-aud", time.Hour, nil)
+	slowTok, err := newJws(key, jwa.RS256(), slowTs.URL, "slow-aud", time.Hour, nil)
 	if err != nil {
 		t.Fatalf("newJws slow: %v", err)
 	}
@@ -1129,6 +1134,16 @@ func TestVerifier_DownCustomProviderDoesNotBlockHealthyCustomProvider(t *testing
 		if _, err := v.Parse(t.Context(), []byte(healthyTok)); err != nil {
 			t.Fatalf("healthy provider Parse failed: %v", err)
 		}
+	}
+
+	// Unknown issuers must be rejected immediately without hitting any uncached custom provider.
+	unknownTok, err := newJws(key, jwa.RS256(), "https://unknown-attacker.example.com", "any-aud", time.Hour, nil)
+	if err != nil {
+		t.Fatalf("newJws unknown: %v", err)
+	}
+
+	if _, err := v.Parse(t.Context(), []byte(unknownTok)); err == nil {
+		t.Error("expected unknown issuer to be rejected, got nil")
 	}
 
 	if hits := downHits.Load(); hits != 0 {
@@ -1888,7 +1903,7 @@ func TestVerifier_Parse_MLDSA(t *testing.T) {
 				switch r.URL.Path {
 				case "/.well-known/openid-configuration":
 					writeJSON(w, map[string]any{
-						"issuer":                                "https://mldsa.example.com",
+						"issuer":                                "https://" + r.Host,
 						"jwks_uri":                              "https://" + r.Host + "/jwks.json",
 						"id_token_signing_alg_values_supported": []string{tc.alg.String()},
 						"subject_types_supported":               []string{"public"},
@@ -1914,7 +1929,7 @@ func TestVerifier_Parse_MLDSA(t *testing.T) {
 
 			defer func() { _ = v.Shutdown(context.Background()) }()
 
-			token, err := newJws(key, tc.alg, "https://mldsa.example.com", "mldsa-audience", time.Hour, nil)
+			token, err := newJws(key, tc.alg, ts.URL, "mldsa-audience", time.Hour, nil)
 			if err != nil {
 				t.Fatalf("newJws: %v", err)
 			}
@@ -1925,8 +1940,8 @@ func TestVerifier_Parse_MLDSA(t *testing.T) {
 			}
 
 			iss, _ := parsed.Issuer()
-			if iss != "https://mldsa.example.com" {
-				t.Errorf("issuer mismatch: got %q", iss)
+			if iss != ts.URL {
+				t.Errorf("issuer mismatch: got %q, want %q", iss, ts.URL)
 			}
 
 			// Verify wrong ML-DSA key is rejected.
@@ -1942,7 +1957,7 @@ func TestVerifier_Parse_MLDSA(t *testing.T) {
 
 			_ = wrongKey.Set(jwk.KeyIDKey, "mldsa-kid")
 
-			badToken, err := newJws(wrongKey, tc.alg, "https://mldsa.example.com", "mldsa-audience", time.Hour, nil)
+			badToken, err := newJws(wrongKey, tc.alg, ts.URL, "mldsa-audience", time.Hour, nil)
 			if err != nil {
 				t.Fatalf("newJws wrong: %v", err)
 			}
@@ -1985,7 +2000,7 @@ func TestVerifier_UnknownKtyInJWKS(t *testing.T) {
 			switch r.URL.Path {
 			case "/.well-known/openid-configuration":
 				writeJSON(w, map[string]any{
-					"issuer":                                "https://mixed-kty.example.com",
+					"issuer":                                "https://" + r.Host,
 					"jwks_uri":                              "https://" + r.Host + "/jwks.json",
 					"id_token_signing_alg_values_supported": []string{"RS256"},
 					"subject_types_supported":               []string{"public"},
@@ -2011,7 +2026,7 @@ func TestVerifier_UnknownKtyInJWKS(t *testing.T) {
 
 		defer func() { _ = v.Shutdown(context.Background()) }()
 
-		token, err := newJws(key, jwa.RS256(), "https://mixed-kty.example.com", "test-audience", time.Hour, nil)
+		token, err := newJws(key, jwa.RS256(), ts.URL, "test-audience", time.Hour, nil)
 		if err != nil {
 			t.Fatalf("newJws: %v", err)
 		}
@@ -2030,7 +2045,7 @@ func TestVerifier_UnknownKtyInJWKS(t *testing.T) {
 			switch r.URL.Path {
 			case "/.well-known/openid-configuration":
 				writeJSON(w, map[string]any{
-					"issuer":                                "https://unknown-only.example.com",
+					"issuer":                                "https://" + r.Host,
 					"jwks_uri":                              "https://" + r.Host + "/jwks.json",
 					"id_token_signing_alg_values_supported": []string{"RS256"},
 					"subject_types_supported":               []string{"public"},
@@ -2056,7 +2071,7 @@ func TestVerifier_UnknownKtyInJWKS(t *testing.T) {
 
 		defer func() { _ = v.Shutdown(context.Background()) }()
 
-		token, err := newJws(key, jwa.RS256(), "https://unknown-only.example.com", "test-audience", time.Hour, nil)
+		token, err := newJws(key, jwa.RS256(), ts.URL, "test-audience", time.Hour, nil)
 		if err != nil {
 			t.Fatalf("newJws: %v", err)
 		}
