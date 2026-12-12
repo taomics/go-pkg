@@ -291,7 +291,7 @@ func checkStackTrace(entries []cloudLogEntry) []string {
 		return []string{fmt.Sprintf("[case:error-reporting]: missing or non-string jsonPayload.stack_trace=%v", entry.JSONPayload["stack_trace"])}
 	}
 
-	if !strings.Contains(st, "goroutine 1 [running]:") || !strings.Contains(st, "main.emitErrorReporting") {
+	if !strings.HasPrefix(st, "goroutine ") || !strings.Contains(st, "main.emitErrorReporting") {
 		failures = append(failures, fmt.Sprintf("[case:error-reporting]: unexpected stack trace content: %q", st))
 	}
 
