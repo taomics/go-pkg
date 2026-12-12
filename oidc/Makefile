@@ -6,6 +6,7 @@ export GOEXPERIMENT := jsonv2
 
 lint:
 	golangci-lint run --config ../.golangci.yml --fix
+	go run golang.org/x/vuln/cmd/govulncheck@latest ./...
 
 # Run all tests, including live network integration tests (requires internet)
 test:

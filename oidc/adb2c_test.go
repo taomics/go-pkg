@@ -14,12 +14,12 @@ func TestJWKSet_adb2c(t *testing.T) {
 	t.Parallel()
 
 	// test with common authority
-	cfguri, err := oidc.Export_makeADB2CConfigurationURI("", jwt.New())
+	cfguri, err := oidc.Export_makeADB2CConfigurationURI("common", jwt.New())
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	testJWKSet(t, cfguri)
+	testJWKSet(t, cfguri, oidc.WithAzureADB2C("common", "dummy-aud"))
 }
 
 func TestParse_ADB2C(t *testing.T) {
@@ -27,8 +27,15 @@ func TestParse_ADB2C(t *testing.T) {
 
 	tenant := os.Getenv("ADB2C_TENANT")
 	if tenant == "" {
-		t.Log("NO SET ADB2C_TENANT")
+		tenant = "common"
+
+		t.Log("NO SET ADB2C_TENANT (using common authority)")
 	}
 
-	testParse(t, "ADB2C_ID_TOKEN", oidc.WithAzureADB2CTenant(tenant))
+	aud := os.Getenv("ADB2C_AUDIENCE")
+	if aud == "" {
+		t.Skip("ADB2C_AUDIENCE is not set")
+	}
+
+	testParse(t, "ADB2C_ID_TOKEN", oidc.WithAzureADB2C(tenant, aud))
 }

@@ -10,7 +10,13 @@ package oidc
 
 import (
 	"errors"
+	"fmt"
+	"net/url"
+	"slices"
+	"strings"
 )
+
+const httpsScheme = "https"
 
 // ProviderMetadata represents the OpenID Connect 1.0 Provider Metadata.
 // This code is based on the OpenID Connect 1.0 specification, which is
@@ -124,47 +130,176 @@ type ProviderMetadata struct {
 	OPTermsOfServiceURI string `json:"op_tos_uri,omitempty"`
 }
 
-// Valid validates the provider metadata fields to ensure they are compliant.
+// Valid validates the provider metadata fields to ensure they are compliant
+// with OpenID Connect Discovery 1.0 Section 3 security requirements.
+//
+//nolint:cyclop
 func (c ProviderMetadata) Valid() error {
 	var errs []error
 
-	if c.Issuer == "" {
-		errs = append(errs, errors.New("issuer is required"))
+	if err := validateIssuerURL(c.Issuer); err != nil {
+		errs = append(errs, fmt.Errorf("issuer: %w", err))
 	}
 
-	if c.AuthorizationEndpoint == "" {
-		errs = append(errs, errors.New("authorization_endpoint is required"))
+	if err := validateRequiredHTTPSURL(c.AuthorizationEndpoint); err != nil {
+		errs = append(errs, fmt.Errorf("authorization_endpoint: %w", err))
 	}
 
-	if c.TokenEndpoint == "" {
-		errs = append(errs, errors.New("token_endpoint is required"))
+	if err := validateRequiredHTTPSURL(c.TokenEndpoint); err != nil {
+		errs = append(errs, fmt.Errorf("token_endpoint: %w", err))
 	}
 
-	// RECOMMENDED: UserinfoEndpoint
-
-	if c.JWKSURI == "" {
-		errs = append(errs, errors.New("jwks_uri is required"))
+	if c.UserinfoEndpoint != "" {
+		if err := validateHTTPSURL(c.UserinfoEndpoint); err != nil {
+			errs = append(errs, fmt.Errorf("userinfo_endpoint: %w", err))
+		}
 	}
 
-	// RECOMMENDED: RegistrationEndpoint
-
-	// RECOMMENDED: ScopesSupported
-
-	if len(c.ResponseTypesSupported) == 0 {
-		errs = append(errs, errors.New("response_types_supported is required"))
+	if err := validateRequiredHTTPSURL(c.JWKSURI); err != nil {
+		errs = append(errs, fmt.Errorf("jwks_uri: %w", err))
 	}
 
-	// REQUIRED. JSON array containing a list of the Subject Identifier types that this OP supports. Valid types include pairwise and public.
-	if len(c.SubjectTypesSupported) == 0 {
-		errs = append(errs, errors.New("subject_types_supported is required"))
+	if c.RegistrationEndpoint != "" {
+		if err := validateHTTPSURL(c.RegistrationEndpoint); err != nil {
+			errs = append(errs, fmt.Errorf("registration_endpoint: %w", err))
+		}
 	}
 
-	// REQUIRED. JSON array containing a list of the JWS signing algorithms (alg values) supported by the OP for the ID Token to encode the Claims in a JWT [JWT]. The algorithm RS256 MUST be included. The value none MAY be supported but MUST NOT be used unless the Response Type used returns no ID Token from the Authorization Endpoint (such as when using the Authorization Code Flow).
-	if len(c.IDTokenSigningAlgValuesSupported) == 0 {
-		errs = append(errs, errors.New("id_token_signing_alg_values_supported is required"))
+	if err := validateOptionalWebURL(c.ServiceDocumentation); err != nil {
+		errs = append(errs, fmt.Errorf("service_documentation: %w", err))
 	}
 
-	// RECOMMENDED: ClaimsSupported
+	if err := validateOptionalWebURL(c.OPPolicyURI); err != nil {
+		errs = append(errs, fmt.Errorf("op_policy_uri: %w", err))
+	}
+
+	if err := validateOptionalWebURL(c.OPTermsOfServiceURI); err != nil {
+		errs = append(errs, fmt.Errorf("op_tos_uri: %w", err))
+	}
+
+	if err := validateNonEmptyStringSlice(c.ResponseTypesSupported); err != nil {
+		errs = append(errs, fmt.Errorf("response_types_supported: %w", err))
+	}
+
+	if err := validateNonEmptyStringSlice(c.SubjectTypesSupported); err != nil {
+		errs = append(errs, fmt.Errorf("subject_types_supported: %w", err))
+	}
+
+	if err := validateIDTokenSigningAlgs(c.IDTokenSigningAlgValuesSupported); err != nil {
+		errs = append(errs, fmt.Errorf("id_token_signing_alg_values_supported: %w", err))
+	}
+
+	if slices.Contains(c.TokenEndpointAuthSigningAlgValuesSupported, "none") {
+		errs = append(errs, errors.New("token_endpoint_auth_signing_alg_values_supported: must not contain \"none\""))
+	}
 
 	return errors.Join(errs...)
+}
+
+func validateIssuerURL(raw string) error {
+	if raw == "" {
+		return errors.New("is required")
+	}
+
+	u, err := parseHTTPSURL(raw)
+	if err != nil {
+		return err
+	}
+
+	if u.RawQuery != "" || u.ForceQuery {
+		return errors.New("must not contain query component")
+	}
+
+	if u.Fragment != "" || u.RawFragment != "" {
+		return errors.New("must not contain fragment component")
+	}
+
+	return nil
+}
+
+func validateRequiredHTTPSURL(raw string) error {
+	if raw == "" {
+		return errors.New("is required")
+	}
+
+	return validateHTTPSURL(raw)
+}
+
+func validateHTTPSURL(raw string) error {
+	_, err := parseHTTPSURL(raw)
+	return err
+}
+
+func parseHTTPSURL(raw string) (*url.URL, error) {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return nil, fmt.Errorf("invalid url: %w", err)
+	}
+
+	if u.Scheme != httpsScheme {
+		return nil, errors.New("must use https scheme")
+	}
+
+	if u.Host == "" {
+		return nil, errors.New("must contain host")
+	}
+
+	if u.User != nil {
+		return nil, errors.New("must not contain userinfo")
+	}
+
+	return u, nil
+}
+
+func validateOptionalWebURL(raw string) error {
+	if raw == "" {
+		return nil
+	}
+
+	u, err := url.Parse(raw)
+	if err != nil {
+		return fmt.Errorf("invalid url: %w", err)
+	}
+
+	if u.Scheme != httpsScheme && u.Scheme != "http" {
+		return errors.New("must use https or http scheme")
+	}
+
+	if u.Host == "" {
+		return errors.New("must contain host")
+	}
+
+	if u.User != nil {
+		return errors.New("must not contain userinfo")
+	}
+
+	return nil
+}
+
+func validateNonEmptyStringSlice(values []string) error {
+	if len(values) == 0 {
+		return errors.New("is required")
+	}
+
+	for _, v := range values {
+		if strings.TrimSpace(v) == "" {
+			return errors.New("must not contain empty value")
+		}
+	}
+
+	return nil
+}
+
+func validateIDTokenSigningAlgs(algs []string) error {
+	if err := validateNonEmptyStringSlice(algs); err != nil {
+		return err
+	}
+
+	for _, alg := range algs {
+		if alg != "none" {
+			return nil
+		}
+	}
+
+	return errors.New("must contain at least one signing algorithm other than \"none\"")
 }

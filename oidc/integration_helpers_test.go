@@ -11,7 +11,7 @@ import (
 	"github.com/taomics/go-pkg/oidc"
 )
 
-func testJWKSet(t *testing.T, cfguri string) {
+func testJWKSet(t *testing.T, cfguri string, opts ...oidc.VerifierOption) {
 	t.Helper()
 
 	if os.Getenv("RUN_LIVE_TESTS") == "" {
@@ -20,12 +20,19 @@ func testJWKSet(t *testing.T, cfguri string) {
 
 	ctx := context.Background()
 
-	set, err := oidc.JWKSet(ctx, cfguri)
+	v, err := oidc.NewVerifier(ctx, opts...)
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	if !oidc.CheckCache(cfguri) {
+	defer func() { _ = v.Shutdown(ctx) }()
+
+	set, err := v.JWKSet(ctx, cfguri)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if !oidc.CheckCache(v, cfguri) {
 		t.Errorf("should be registered: %s", cfguri)
 	}
 
@@ -36,18 +43,18 @@ func testJWKSet(t *testing.T, cfguri string) {
 	}
 
 	for idx, key := range set.All() {
-		v, err := jwk.PublicKeyOf(key)
+		k, err := jwk.PublicKeyOf(key)
 		if err != nil {
 			t.Errorf("failed to get public key: %v", err)
 			continue
 		}
 
-		kid, _ := v.KeyID()
+		kid, _ := k.KeyID()
 		t.Logf("%d: %+v", idx, kid)
 	}
 }
 
-func testParse(t *testing.T, envkey string, opts ...oidc.ParseOption) {
+func testParse(t *testing.T, envkey string, opts ...oidc.VerifierOption) {
 	t.Helper()
 
 	token := os.Getenv(envkey)
@@ -55,7 +62,16 @@ func testParse(t *testing.T, envkey string, opts ...oidc.ParseOption) {
 		t.Skip(envkey + " is not set")
 	}
 
-	ret, err := oidc.Parse(context.Background(), []byte(token), opts...)
+	ctx := context.Background()
+
+	v, err := oidc.NewVerifier(ctx, opts...)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	defer func() { _ = v.Shutdown(ctx) }()
+
+	ret, err := v.Parse(ctx, []byte(token))
 	if err != nil {
 		t.Fatal(err)
 	}
