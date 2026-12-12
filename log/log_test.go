@@ -418,6 +418,68 @@ func TestJSONEncodeErrorFallbackProducesValidJSON(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // Modifies package-level logger state and os.Stderr.
+func TestJSONEncodeErrorFallbackWhenErrlogFailsProducesValidJSON(t *testing.T) {
+	resetDefaultLoggers(t)
+
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatalf("os.Pipe: %v", err)
+	}
+
+	origStderr := os.Stderr
+	origStdlogOut := stdlog.Writer()
+
+	os.Stderr = w
+	stdlog.SetOutput(w)
+
+	t.Cleanup(func() {
+		os.Stderr = origStderr
+
+		stdlog.SetOutput(origStdlogOut)
+
+		_ = r.Close()
+		_ = w.Close()
+	})
+
+	log.SetErrorOutput(failingWriter{err: errors.New("stderr write failed")})
+
+	log.Log(&log.Entry{
+		Severity: log.Severity_ERROR,
+		Message:  `hello "errlog"`,
+	})
+
+	if err := w.Close(); err != nil {
+		t.Fatalf("close write pipe: %v", err)
+	}
+
+	raw, err := io.ReadAll(r)
+	if err != nil {
+		t.Fatalf("read pipe: %v", err)
+	}
+
+	got := strings.TrimSpace(string(raw))
+	if got == "" {
+		t.Fatal("expected fallback output on stderr, got empty string")
+	}
+
+	if !json.Valid([]byte(got)) {
+		t.Errorf("stderr fallback output is not valid JSON: %q", got)
+	}
+
+	var decoded struct {
+		Severity string `json:"severity"`
+		Message  string `json:"message"`
+	}
+	if err := json.Unmarshal([]byte(got), &decoded); err != nil {
+		t.Fatalf("json.Unmarshal failed (%q): %v", got, err)
+	}
+
+	if decoded.Severity != log.Severity_ERROR.String() {
+		t.Errorf("decoded severity = %q, want %q", decoded.Severity, log.Severity_ERROR.String())
+	}
+}
+
 //nolint:paralleltest // Modifies package-level logger state.
 func TestSetFlagShortfileReportsCaller(t *testing.T) {
 	tests := []struct {

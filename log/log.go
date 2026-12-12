@@ -252,7 +252,7 @@ func encodeJSON(l *logger, e *Entry) {
 		if l != errlog {
 			_ = errlog.jsonEncode(fallback)
 		} else if data, marshalErr := json.Marshal(fallback); marshalErr == nil {
-			log.Print(string(data))
+			_, _ = os.Stderr.Write(append(data, '\n'))
 		}
 	}
 }
