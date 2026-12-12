@@ -1,48 +1,63 @@
 package log
 
 import (
-	"net"
+	"net/netip"
 	"strings"
 )
 
-//nolint:mnd
+const (
+	ipv4MaskBits = 24
+	ipv6MaskBits = 48
+
+	emailMaskKeepTwoThreshold = 5
+	emailMaskKeepOneThreshold = 2
+	emailMaskKeepTwoCount     = 2
+	emailMaskKeepOneCount     = 1
+)
+
+// MaskIPAddress masks an IPv4 address to /24 or an IPv6 address to /48.
+// It returns an empty string if ipStr is empty or not a valid IP address.
 func MaskIPAddress(ipStr string) string {
 	if ipStr == "" {
 		return ""
 	}
 
-	ip := net.ParseIP(ipStr)
-	if ip == nil {
+	addr, err := netip.ParseAddr(ipStr)
+	if err != nil {
 		return ""
 	}
 
-	if ipv4 := ip.To4(); ipv4 != nil {
-		mask := net.CIDRMask(24, 32) // 255.255.255.0
-		maskedIP := ipv4.Mask(mask)
+	addr = addr.Unmap().WithZone("")
 
-		return maskedIP.String()
+	bits := ipv6MaskBits
+	if addr.Is4() {
+		bits = ipv4MaskBits
 	}
 
-	mask := net.CIDRMask(48, 128) // ffff:ffff:ffff::
-	maskedIP := ip.Mask(mask)
+	prefix, err := addr.Prefix(bits)
+	if err != nil {
+		return ""
+	}
 
-	return maskedIP.String()
+	return prefix.Addr().String()
 }
 
-//nolint:mnd
+// MaskEmail masks the local part of an email address while preserving the domain.
+// It returns an empty string if email is malformed.
 func MaskEmail(email string) string {
-	parts := strings.SplitN(email, "@", 2)
-	if len(parts) != 2 {
+	local, domain, ok := strings.Cut(email, "@")
+	if !ok || local == "" || domain == "" || strings.Contains(domain, "@") {
 		return ""
 	}
 
-	if len(parts[0]) > 5 {
-		return parts[0][:2] + "*@" + parts[1]
+	runes := []rune(local)
+	if len(runes) > emailMaskKeepTwoThreshold {
+		return string(runes[:emailMaskKeepTwoCount]) + "*@" + domain
 	}
 
-	if len(parts[0]) > 2 {
-		return parts[0][:1] + "*@" + parts[1]
+	if len(runes) > emailMaskKeepOneThreshold {
+		return string(runes[:emailMaskKeepOneCount]) + "*@" + domain
 	}
 
-	return "*@" + parts[1]
+	return "*@" + domain
 }
