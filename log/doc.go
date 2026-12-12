@@ -19,7 +19,7 @@ Output destinations, prefixes, and standard log flags can be configured package-
 	log.SetOutput(os.Stdout)
 	log.SetErrorOutput(os.Stderr)
 	log.SetPrefix("APP: ")
-	log.SetFlag(stdlog.LstdFlags | stdlog.Lshortfile)
+	log.SetFlag(stdlog.LstdFlags | stdlog.Lshortfile) // stdlog is the standard library "log" package (import stdlog "log")
 
 	log.Println("application initialized")
 	log.Errorf("connection failed: %v", err)
