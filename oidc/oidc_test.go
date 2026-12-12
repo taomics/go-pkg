@@ -925,6 +925,139 @@ func TestVerifier_ConcurrentColdStart(t *testing.T) {
 	}
 }
 
+//nolint:cyclop
+func TestVerifier_SlowProviderDoesNotBlockOtherProvider(t *testing.T) {
+	t.Parallel()
+
+	key, err := newKey()
+	if err != nil {
+		t.Fatalf("failed to create key: %v", err)
+	}
+
+	jwksJSON := mustMakeJWKSJSON(t, key)
+
+	slowStarted := make(chan struct{})
+	slowRelease := make(chan struct{})
+
+	fastTs := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+
+		switch r.URL.Path {
+		case "/.well-known/openid-configuration":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"issuer":                                "https://fast.example.com",
+				"jwks_uri":                              "https://" + r.Host + "/jwks.json",
+				"id_token_signing_alg_values_supported": []string{"RS256"},
+				"subject_types_supported":               []string{"public"},
+				"response_types_supported":              []string{"id_token"},
+				"token_endpoint":                        "https://" + r.Host + "/token",
+				"authorization_endpoint":                "https://" + r.Host + "/auth",
+			})
+		case "/jwks.json":
+			_, _ = w.Write([]byte(jwksJSON))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer fastTs.Close()
+
+	slowTs := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+
+		switch r.URL.Path {
+		case "/.well-known/openid-configuration":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"issuer":                                "https://slow.example.com",
+				"jwks_uri":                              "https://" + r.Host + "/jwks.json",
+				"id_token_signing_alg_values_supported": []string{"RS256"},
+				"subject_types_supported":               []string{"public"},
+				"response_types_supported":              []string{"id_token"},
+				"token_endpoint":                        "https://" + r.Host + "/token",
+				"authorization_endpoint":                "https://" + r.Host + "/auth",
+			})
+		case "/jwks.json":
+			close(slowStarted)
+			<-slowRelease
+
+			_, _ = w.Write([]byte(jwksJSON))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer slowTs.Close()
+
+	// Route TLS requests to either fastTs or slowTs via their respective transports.
+	client := &http.Client{
+		Transport: testRoundTripper(func(req *http.Request) (*http.Response, error) {
+			if strings.HasPrefix(req.URL.String(), fastTs.URL) {
+				return fastTs.Client().Transport.RoundTrip(req)
+			}
+
+			return slowTs.Client().Transport.RoundTrip(req)
+		}),
+	}
+
+	v, err := oidc.NewVerifier(t.Context(),
+		oidc.WithHTTPClient(client),
+		oidc.WithProvider(fastTs.URL+"/.well-known/openid-configuration", "fast-aud"),
+		oidc.WithProvider(slowTs.URL+"/.well-known/openid-configuration", "slow-aud"),
+	)
+	if err != nil {
+		t.Fatalf("NewVerifier: %v", err)
+	}
+
+	defer func() { _ = v.Shutdown(context.Background()) }()
+
+	fastTok, err := newJws(key, jwa.RS256(), "https://fast.example.com", "fast-aud", time.Hour, nil)
+	if err != nil {
+		t.Fatalf("newJws fast: %v", err)
+	}
+
+	slowTok, err := newJws(key, jwa.RS256(), "https://slow.example.com", "slow-aud", time.Hour, nil)
+	if err != nil {
+		t.Fatalf("newJws slow: %v", err)
+	}
+
+	// Warm up fast provider first.
+	if _, err := v.Parse(t.Context(), []byte(fastTok)); err != nil {
+		t.Fatalf("fast warmup Parse failed: %v", err)
+	}
+
+	// Start slow provider registration in background and wait until it is blocked in JWKS I/O.
+	slowDone := make(chan error, 1)
+
+	go func() {
+		_, parseErr := v.Parse(t.Context(), []byte(slowTok))
+		slowDone <- parseErr
+	}()
+
+	<-slowStarted
+
+	// Fast provider MUST complete promptly without being blocked by slow provider's JWKS I/O.
+	fastDone := make(chan error, 1)
+
+	go func() {
+		_, parseErr := v.Parse(t.Context(), []byte(fastTok))
+		fastDone <- parseErr
+	}()
+
+	select {
+	case err := <-fastDone:
+		if err != nil {
+			t.Fatalf("fast provider Parse failed while slow provider was registering: %v", err)
+		}
+	case <-time.After(500 * time.Millisecond):
+		close(slowRelease)
+		t.Fatal("fast provider Parse was blocked by slow provider JWKS registration")
+	}
+
+	close(slowRelease)
+
+	if err := <-slowDone; err != nil {
+		t.Fatalf("slow provider Parse failed: %v", err)
+	}
+}
+
 type testRoundTripper func(req *http.Request) (*http.Response, error)
 
 func (f testRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {

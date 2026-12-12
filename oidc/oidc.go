@@ -54,6 +54,11 @@ type cachedMetadata struct {
 	expiresAt time.Time
 }
 
+type jwksRegistration struct {
+	done chan struct{}
+	err  error
+}
+
 type verifierConfig struct {
 	httpClient *http.Client
 	providers  []providerConfig
@@ -234,6 +239,7 @@ type Verifier struct {
 	providers      []providerConfig
 	muJWK          sync.RWMutex
 	registeredJWKS map[string]struct{}
+	inFlightJWKS   map[string]*jwksRegistration
 	muMeta         sync.RWMutex
 	metaCache      map[string]cachedMetadata
 	metaTTL        time.Duration
@@ -282,6 +288,7 @@ func NewVerifier(ctx context.Context, opts ...VerifierOption) (*Verifier, error)
 		providers:      cfg.providers,
 		muJWK:          sync.RWMutex{},
 		registeredJWKS: make(map[string]struct{}),
+		inFlightJWKS:   make(map[string]*jwksRegistration),
 		muMeta:         sync.RWMutex{},
 		metaCache:      make(map[string]cachedMetadata),
 		metaTTL:        defaultMetadataTTL,
@@ -471,22 +478,57 @@ func (v *Verifier) ensureJWKSRegistered(ctx context.Context, jwksURI string) err
 	}
 
 	v.muJWK.Lock()
-	defer v.muJWK.Unlock()
 
 	if _, ready := v.registeredJWKS[jwksURI]; ready {
+		v.muJWK.Unlock()
 		return nil
 	}
 
-	if !v.jwkCache.IsRegistered(ctx, jwksURI) {
-		regCtx, regCancel := context.WithTimeout(ctx, registrationTimeout)
-		defer regCancel()
+	if reg, ok := v.inFlightJWKS[jwksURI]; ok {
+		v.muJWK.Unlock()
 
-		if err := v.jwkCache.Register(regCtx, jwksURI); err != nil && !errors.Is(err, httprc.ErrResourceAlreadyExists()) {
-			return fmt.Errorf("register jwks_uri: %w", err)
+		select {
+		case <-reg.done:
+			return reg.err
+		case <-ctx.Done():
+			return fmt.Errorf("wait jwks_uri registration: %w", ctx.Err())
 		}
 	}
 
-	v.registeredJWKS[jwksURI] = struct{}{}
+	reg := &jwksRegistration{
+		done: make(chan struct{}),
+		err:  nil,
+	}
+	v.inFlightJWKS[jwksURI] = reg
+	v.muJWK.Unlock()
+
+	err := v.registerJWKSURI(ctx, jwksURI)
+
+	v.muJWK.Lock()
+	delete(v.inFlightJWKS, jwksURI)
+
+	if err == nil {
+		v.registeredJWKS[jwksURI] = struct{}{}
+	}
+
+	reg.err = err
+	close(reg.done)
+	v.muJWK.Unlock()
+
+	return err
+}
+
+func (v *Verifier) registerJWKSURI(ctx context.Context, jwksURI string) error {
+	if v.jwkCache.IsRegistered(ctx, jwksURI) {
+		return nil
+	}
+
+	regCtx, regCancel := context.WithTimeout(ctx, registrationTimeout)
+	defer regCancel()
+
+	if err := v.jwkCache.Register(regCtx, jwksURI); err != nil && !errors.Is(err, httprc.ErrResourceAlreadyExists()) {
+		return fmt.Errorf("register jwks_uri: %w", err)
+	}
 
 	return nil
 }

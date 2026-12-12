@@ -11,8 +11,6 @@ permissions:
 jobs:
   lint-and-test:
     runs-on: ubuntu-latest
-    env:
-      GOEXPERIMENT: jsonv2
     defaults:
       run:
         working-directory: ./oidc
