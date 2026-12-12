@@ -1,23 +1,26 @@
-//go:build !develop
-
 package grpcutil
 
 import (
 	"context"
 
-	"github.com/taomics/go-pkg/auth"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 )
 
-func AuthUnaryInterceptor(opts ...auth.Option) grpc.UnaryServerInterceptor {
+// AuthUnaryInterceptor returns a gRPC unary server interceptor that authenticates
+// incoming requests using the provided Authenticator.
+func AuthUnaryInterceptor(authenticator Authenticator) grpc.UnaryServerInterceptor {
 	return func(ctx context.Context, req any, _ *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
+		if authenticator == nil {
+			return nil, Error(codes.Internal, internalErrorMsg, "auth: authenticator is nil")
+		}
+
 		ah, err := extractGRPCAuthHeader(ctx)
 		if err != nil {
 			return nil, Error(codes.Unauthenticated, "invalid authorization header", "auth: "+err.Error())
 		}
 
-		ctx, err = auth.Authenticate(ctx, ah, opts...)
+		ctx, err = authenticator.Authenticate(ctx, ah)
 		if err != nil {
 			return nil, Error(codes.Unauthenticated, "invalid token", "auth: "+err.Error())
 		}
