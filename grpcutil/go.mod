@@ -1,13 +1,13 @@
 module github.com/taomics/go-pkg/grpcutil
 
-go 1.24.0
+go 1.26.0
 
 require (
-	connectrpc.com/connect v1.19.0
+	connectrpc.com/connect v1.21.1
 	github.com/taomics/go-pkg/auth v0.1.0
 	github.com/taomics/go-pkg/log v0.0.3
 	google.golang.org/grpc v1.75.1
-	google.golang.org/protobuf v1.36.9
+	google.golang.org/protobuf v1.36.11
 )
 
 require (
