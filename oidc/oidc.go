@@ -31,6 +31,7 @@ const (
 	maxMetaCacheEntries  = 1000
 	maxTokenSize         = 32 * 1024 // 32KB
 	maxRedirects         = 10
+	openIDConfigSuffix   = "/.well-known/openid-configuration"
 )
 
 type providerKind int
@@ -576,11 +577,59 @@ func (v *Verifier) resolveBuiltinProvider(ctx context.Context, iss string, token
 }
 
 func (v *Verifier) resolveCustomProvider(ctx context.Context, iss string) (*providerConfig, *ProviderMetadata, error) {
+	// Pass 1: check already-cached custom providers without any network I/O.
+	for i := range v.providers {
+		p := &v.providers[i]
+		if p.kind != providerCustom {
+			continue
+		}
+
+		if cfg, ok := v.lookupCachedMetadata(p.cfgURI); ok && cfg.Issuer == iss {
+			return p, cfg, nil
+		}
+	}
+
+	// Pass 2: prefer an uncached custom provider whose discovery URI matches iss.
+	normalizedIss := strings.TrimSuffix(iss, "/")
+
+	for i := range v.providers {
+		p := &v.providers[i]
+		if p.kind != providerCustom {
+			continue
+		}
+
+		if strings.TrimSuffix(p.cfgURI, openIDConfigSuffix) != normalizedIss {
+			continue
+		}
+
+		cfg, err := v.fetchProviderMetadata(ctx, p.cfgURI)
+		if err != nil {
+			return nil, nil, err
+		}
+
+		if cfg.Issuer == iss {
+			return p, cfg, nil
+		}
+	}
+
+	// Pass 3: fall back to remaining uncached custom providers.
+	return v.resolveUncachedCustomProviders(ctx, iss, normalizedIss)
+}
+
+func (v *Verifier) resolveUncachedCustomProviders(ctx context.Context, iss, normalizedIss string) (*providerConfig, *ProviderMetadata, error) {
 	var lastFetchErr error
 
 	for i := range v.providers {
 		p := &v.providers[i]
 		if p.kind != providerCustom {
+			continue
+		}
+
+		if _, cached := v.lookupCachedMetadata(p.cfgURI); cached {
+			continue
+		}
+
+		if strings.TrimSuffix(p.cfgURI, openIDConfigSuffix) == normalizedIss {
 			continue
 		}
 
@@ -645,11 +694,7 @@ func matchBuiltinProvider(p *providerConfig, iss string, token jwt.Token) (strin
 	return "", false, nil
 }
 
-func (v *Verifier) fetchProviderMetadata(ctx context.Context, cfguri string) (*ProviderMetadata, error) {
-	if err := validateHTTPSURL(cfguri); err != nil {
-		return nil, fmt.Errorf("invalid configuration uri: %w", err)
-	}
-
+func (v *Verifier) lookupCachedMetadata(cfguri string) (*ProviderMetadata, bool) {
 	now := time.Now()
 
 	v.muMeta.RLock()
@@ -657,7 +702,19 @@ func (v *Verifier) fetchProviderMetadata(ctx context.Context, cfguri string) (*P
 	v.muMeta.RUnlock()
 
 	if ok && now.Before(entry.expiresAt) {
-		return entry.meta, nil
+		return entry.meta, true
+	}
+
+	return nil, false
+}
+
+func (v *Verifier) fetchProviderMetadata(ctx context.Context, cfguri string) (*ProviderMetadata, error) {
+	if err := validateHTTPSURL(cfguri); err != nil {
+		return nil, fmt.Errorf("invalid configuration uri: %w", err)
+	}
+
+	if meta, ok := v.lookupCachedMetadata(cfguri); ok {
+		return meta, nil
 	}
 
 	fetchCtx, cancel := context.WithTimeout(ctx, metadataFetchTimeout)
@@ -867,10 +924,9 @@ func email(t jwt.Token, key string) (string, error) {
 	return validateEmail(v)
 }
 
-func validateEmail(v any) (string, error) {
-	s, ok := v.(string)
-	if !ok || s == "" {
-		return "", fmt.Errorf("unexpected email value type: %T", v)
+func validateEmail(s string) (string, error) {
+	if s == "" {
+		return "", errors.New("email must not be empty")
 	}
 
 	addr, err := mail.ParseAddress(s)

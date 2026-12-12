@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -1052,6 +1053,86 @@ func TestVerifier_SlowProviderDoesNotBlockOtherProvider(t *testing.T) {
 
 	if err := <-slowDone; err != nil {
 		t.Fatalf("slow provider Parse failed: %v", err)
+	}
+}
+
+//nolint:cyclop
+func TestVerifier_DownCustomProviderDoesNotBlockHealthyCustomProvider(t *testing.T) {
+	t.Parallel()
+
+	key, err := newKey()
+	if err != nil {
+		t.Fatalf("failed to create key: %v", err)
+	}
+
+	jwksJSON := mustMakeJWKSJSON(t, key)
+
+	var downHits atomic.Int32
+
+	downTs := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		downHits.Add(1)
+		http.Error(w, "service unavailable", http.StatusServiceUnavailable)
+	}))
+	defer downTs.Close()
+
+	healthyTs := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/.well-known/openid-configuration":
+			writeJSON(w, map[string]any{
+				"issuer":                                "https://" + r.Host,
+				"jwks_uri":                              "https://" + r.Host + "/jwks.json",
+				"id_token_signing_alg_values_supported": []string{"RS256"},
+				"subject_types_supported":               []string{"public"},
+				"response_types_supported":              []string{"id_token"},
+				"token_endpoint":                        "https://" + r.Host + "/token",
+				"authorization_endpoint":                "https://" + r.Host + "/auth",
+			})
+		case "/jwks.json":
+			w.Header().Set("Content-Type", "application/json")
+
+			_, _ = w.Write([]byte(jwksJSON))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer healthyTs.Close()
+
+	client := &http.Client{
+		Transport: testRoundTripper(func(req *http.Request) (*http.Response, error) {
+			if strings.HasPrefix(req.URL.String(), downTs.URL) {
+				return downTs.Client().Transport.RoundTrip(req)
+			}
+
+			return healthyTs.Client().Transport.RoundTrip(req)
+		}),
+	}
+
+	// Register the down custom provider BEFORE the healthy custom provider.
+	v, err := oidc.NewVerifier(t.Context(),
+		oidc.WithHTTPClient(client),
+		oidc.WithProvider(downTs.URL+"/.well-known/openid-configuration", "down-aud"),
+		oidc.WithProvider(healthyTs.URL+"/.well-known/openid-configuration", "healthy-aud"),
+	)
+	if err != nil {
+		t.Fatalf("NewVerifier: %v", err)
+	}
+
+	defer func() { _ = v.Shutdown(context.Background()) }()
+
+	healthyTok, err := newJws(key, jwa.RS256(), healthyTs.URL, "healthy-aud", time.Hour, nil)
+	if err != nil {
+		t.Fatalf("newJws: %v", err)
+	}
+
+	// Cold start and subsequent calls for the healthy provider must not hit the down provider.
+	for range 3 {
+		if _, err := v.Parse(t.Context(), []byte(healthyTok)); err != nil {
+			t.Fatalf("healthy provider Parse failed: %v", err)
+		}
+	}
+
+	if hits := downHits.Load(); hits != 0 {
+		t.Errorf("expected 0 requests to down custom provider, got %d", hits)
 	}
 }
 
