@@ -97,7 +97,8 @@ func WithMaxBodyBytes(n int64) PushHandlerOption {
 
 // WithNackOnDecodeError configures the handler to respond with HTTP 500 (NACK)
 // instead of HTTP 200 (ACK) when the push envelope or JSON payload cannot be
-// decoded or Message.Data is empty. Useful when a dead-letter topic is attached.
+// decoded or the message has neither data nor attributes. Useful when a
+// dead-letter topic is attached.
 func WithNackOnDecodeError() PushHandlerOption {
 	return func(c *pushHandlerConfig) {
 		c.nackOnDecodeError = true
@@ -239,12 +240,12 @@ func decodePushRequest(w http.ResponseWriter, r *http.Request, cfg pushHandlerCo
 		return nil, false
 	}
 
-	if len(msg.Message.Data) == 0 {
-		cfg.log().ErrorContext(r.Context(), "empty pubsub message data",
+	if len(msg.Message.Data) == 0 && len(msg.Message.Attributes) == 0 {
+		cfg.log().ErrorContext(r.Context(), "empty pubsub message",
 			slog.String("message_id", msg.Message.MessageID),
 			slog.String("subscription", msg.Subscription),
 		)
-		handleDecodeFailure(r.Context(), w, cfg, "empty pubsub message data")
+		handleDecodeFailure(r.Context(), w, cfg, "empty pubsub message")
 
 		return nil, false
 	}

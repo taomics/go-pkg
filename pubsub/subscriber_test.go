@@ -437,3 +437,37 @@ func TestPushHandler_ResolvesDefaultLoggerLazily(t *testing.T) {
 		t.Errorf("expected deferred default logger to capture [ERROR], got %v", rec.levels)
 	}
 }
+
+func TestNewRawPushHandler_AttributeOnlyMessage(t *testing.T) {
+	t.Parallel()
+
+	var called bool
+
+	h := pubsub.NewRawPushHandler(func(_ context.Context, msg *pubsub.PushMessage) error {
+		called = true
+
+		if len(msg.Message.Data) != 0 {
+			t.Errorf("expected empty data, got %q", msg.Message.Data)
+		}
+
+		if msg.Message.Attributes["event"] != "ping" {
+			t.Errorf("attributes[event] = %q, want ping", msg.Message.Attributes["event"])
+		}
+
+		return nil
+	}, pubsub.WithLogger(discardLogger()))
+
+	body := `{"message":{"messageId":"attr-only-1","attributes":{"event":"ping"}},"subscription":"projects/test/subscriptions/my-sub"}`
+	req := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/", strings.NewReader(body))
+	rec := httptest.NewRecorder()
+
+	h.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Errorf("status code = %d, want %d", rec.Code, http.StatusOK)
+	}
+
+	if !called {
+		t.Errorf("expected handler to be called for attribute-only message")
+	}
+}
