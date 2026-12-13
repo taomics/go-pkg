@@ -10,7 +10,6 @@ updates:
       - "/"
       - "/auth"
       - "/grpcutil"
-      - "/identity"
       - "/log"
       - "/oidc"
       - "/pubsub"
