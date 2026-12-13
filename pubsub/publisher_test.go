@@ -241,3 +241,89 @@ func TestPublisher_MarshalError(t *testing.T) {
 		t.Errorf("expected marshal error, got nil")
 	}
 }
+
+type validatedValueEvent struct {
+	ID int64 `json:"id"`
+}
+
+func (e validatedValueEvent) Validate() error {
+	if e.ID <= 0 {
+		return errors.New("id must be positive")
+	}
+
+	return nil
+}
+
+type validatedPointerEvent struct {
+	Name string `json:"name"`
+}
+
+func (e *validatedPointerEvent) Validate() error {
+	if e == nil || e.Name == "" {
+		return errors.New("name is required")
+	}
+
+	return nil
+}
+
+func TestPublisher_Validator(t *testing.T) {
+	t.Parallel()
+
+	t.Run("value receiver rejects invalid message before publishing", func(t *testing.T) {
+		t.Parallel()
+
+		const topicID = "val-value-topic"
+
+		srv, client := newTestClient(t, topicID)
+
+		pub, err := pubsub.NewPublisher[validatedValueEvent](client, topicID)
+		if err != nil {
+			t.Fatalf("NewPublisher: %v", err)
+		}
+		defer pub.Stop()
+
+		if _, err := pub.Publish(context.Background(), validatedValueEvent{ID: 0}); err == nil {
+			t.Fatalf("expected validation error, got nil")
+		}
+
+		if len(srv.Messages()) != 0 {
+			t.Errorf("expected 0 published messages on validation error, got %d", len(srv.Messages()))
+		}
+
+		if _, err := pub.Publish(context.Background(), validatedValueEvent{ID: 1}); err != nil {
+			t.Fatalf("Publish valid message: %v", err)
+		}
+	})
+
+	t.Run("pointer receiver validates both value and pointer type parameters", func(t *testing.T) {
+		t.Parallel()
+
+		const topicID = "val-ptr-topic"
+
+		srv, client := newTestClient(t, topicID)
+
+		pubVal, err := pubsub.NewPublisher[validatedPointerEvent](client, topicID)
+		if err != nil {
+			t.Fatalf("NewPublisher: %v", err)
+		}
+		defer pubVal.Stop()
+
+		if _, err := pubVal.Publish(context.Background(), validatedPointerEvent{Name: ""}); err == nil {
+			t.Fatalf("expected validation error for empty Name, got nil")
+		}
+
+		if len(srv.Messages()) != 0 {
+			t.Errorf("expected 0 published messages, got %d", len(srv.Messages()))
+		}
+
+		pubPtr, err := pubsub.NewPublisher[*validatedPointerEvent](client, topicID)
+		if err != nil {
+			t.Fatalf("NewPublisher: %v", err)
+		}
+		defer pubPtr.Stop()
+
+		if _, err := pubPtr.Publish(context.Background(), &validatedPointerEvent{Name: "ok"}); err != nil {
+			t.Fatalf("Publish valid pointer message: %v", err)
+		}
+	})
+}

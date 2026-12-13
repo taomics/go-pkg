@@ -90,9 +90,14 @@ func NewPublisher[T any](client *Client, topicID string, opts ...PublisherOption
 	}, nil
 }
 
-// Publish JSON-marshals msg, publishes it to the topic, blocks until the server
-// acknowledges it (or ctx is canceled), and returns the server-assigned message ID.
+// Publish validates msg (if it implements Validator), JSON-marshals it,
+// publishes it to the topic, blocks until the server acknowledges it (or ctx
+// is canceled), and returns the server-assigned message ID.
 func (p *Publisher[T]) Publish(ctx context.Context, msg T, opts ...PublishOption) (string, error) {
+	if err := validatePayload(&msg); err != nil {
+		return "", fmt.Errorf("validate message for topic %s: %w", p.topicID, err)
+	}
+
 	popts := publishOptions{
 		attrs:       nil,
 		orderingKey: "",

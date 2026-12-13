@@ -471,3 +471,69 @@ func TestNewRawPushHandler_AttributeOnlyMessage(t *testing.T) {
 		t.Errorf("expected handler to be called for attribute-only message")
 	}
 }
+
+func TestNewPushHandler_Validator(t *testing.T) {
+	t.Parallel()
+
+	t.Run("value receiver rejects invalid payload with 200 ACK by default", func(t *testing.T) {
+		t.Parallel()
+
+		recLog := &recordHandler{}
+		h := pubsub.NewPushHandler(func(_ context.Context, _ validatedValueEvent, _ *pubsub.PushMessage) error {
+			t.Errorf("handler should not be called when validation fails")
+			return nil
+		}, pubsub.WithLogger(slog.New(recLog)))
+
+		req := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/", strings.NewReader(makePushBody(t, `{"id":0}`)))
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusOK {
+			t.Errorf("status code = %d, want %d", rec.Code, http.StatusOK)
+		}
+
+		if len(recLog.levels) != 1 || recLog.levels[0] != slog.LevelError {
+			t.Errorf("logged levels = %v, want [ERROR]", recLog.levels)
+		}
+	})
+
+	t.Run("pointer receiver returns 500 NACK with WithNackOnDecodeError", func(t *testing.T) {
+		t.Parallel()
+
+		h := pubsub.NewPushHandler(func(_ context.Context, _ validatedPointerEvent, _ *pubsub.PushMessage) error {
+			t.Errorf("handler should not be called when validation fails")
+			return nil
+		}, pubsub.WithLogger(discardLogger()), pubsub.WithNackOnDecodeError())
+
+		req := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/", strings.NewReader(makePushBody(t, `{"name":""}`)))
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusInternalServerError {
+			t.Errorf("status code = %d, want %d", rec.Code, http.StatusInternalServerError)
+		}
+	})
+
+	t.Run("valid payload invokes handler", func(t *testing.T) {
+		t.Parallel()
+
+		var got validatedPointerEvent
+
+		h := pubsub.NewPushHandler(func(_ context.Context, payload validatedPointerEvent, _ *pubsub.PushMessage) error {
+			got = payload
+			return nil
+		}, pubsub.WithLogger(discardLogger()))
+
+		req := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/", strings.NewReader(makePushBody(t, `{"name":"alice"}`)))
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusOK {
+			t.Errorf("status code = %d, want %d", rec.Code, http.StatusOK)
+		}
+
+		if got.Name != "alice" {
+			t.Errorf("got.Name = %q, want alice", got.Name)
+		}
+	})
+}

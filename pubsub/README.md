@@ -90,6 +90,8 @@ mux.Handle("/pubsub/order-created", pubsub.NewPushHandler(
   - ハンドラが通常のエラーを返した場合はログ出力後に **HTTP 200（ACK / リトライしない）**
   - リクエストボディの読み取りエラー（通信断等）は **HTTP 500（NACK）**
   - Push エンベロープやペイロード JSON のデコード失敗・空データはデフォルトで **HTTP 200（ACK）**。Dead Letter Topic へ流したい場合は `WithNackOnDecodeError()` を指定すると **HTTP 500（NACK）** を返します。
+- **バリデーション（任意）**:
+  - メッセージ型（値レシーバまたはポインタレシーバ）が `Validator`（`Validate() error`）を実装している場合、`Publisher[T].Publish` の送信前と `NewPushHandler[T]` のデコード直後に自動で検証されます。
 - **サイズ上限**:
   - デフォルトで `DefaultMaxBodyBytes`（16 MiB）を超えるリクエストボディは **HTTP 413** を返します。
 

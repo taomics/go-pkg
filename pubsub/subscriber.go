@@ -97,8 +97,8 @@ func WithMaxBodyBytes(n int64) PushHandlerOption {
 
 // WithNackOnDecodeError configures the handler to respond with HTTP 500 (NACK)
 // instead of HTTP 200 (ACK) when the push envelope or JSON payload cannot be
-// decoded or the message has neither data nor attributes. Useful when a
-// dead-letter topic is attached.
+// decoded, payload validation fails, or the message has neither data nor
+// attributes. Useful when a dead-letter topic is attached.
 func WithNackOnDecodeError() PushHandlerOption {
 	return func(c *pushHandlerConfig) {
 		c.nackOnDecodeError = true
@@ -130,7 +130,8 @@ func (c pushHandlerConfig) log() *slog.Logger {
 }
 
 // NewPushHandler creates an http.HandlerFunc for Pub/Sub push subscriptions
-// that JSON-unmarshals Message.Data into T before invoking handler.
+// that JSON-unmarshals Message.Data into T (and calls T.Validate if T or *T
+// implements Validator) before invoking handler.
 //
 // Returning an error wrapped with RetryableError / RetryableErrorf responds
 // with HTTP 500 (NACK) so Pub/Sub retries delivery. Returning nil or any other
@@ -145,15 +146,23 @@ func NewPushHandler[T any](handler HandlerFunc[T], opts ...PushHandlerOption) ht
 	return NewRawPushHandler(func(ctx context.Context, msg *PushMessage) error {
 		var payload T
 		if err := json.Unmarshal(msg.Message.Data, &payload); err != nil {
-			if cfg.nackOnDecodeError {
-				return RetryableErrorf("decode message payload: %w", err)
-			}
+			return wrapPayloadError(cfg, "decode message payload", err)
+		}
 
-			return fmt.Errorf("decode message payload: %w", err)
+		if err := validatePayload(&payload); err != nil {
+			return wrapPayloadError(cfg, "validate message payload", err)
 		}
 
 		return handler(ctx, payload, msg)
 	}, opts...)
+}
+
+func wrapPayloadError(cfg pushHandlerConfig, op string, err error) error {
+	if cfg.nackOnDecodeError {
+		return RetryableErrorf("%s: %w", op, err)
+	}
+
+	return fmt.Errorf("%s: %w", op, err)
 }
 
 // NewRawPushHandler creates an http.HandlerFunc for Pub/Sub push subscriptions
