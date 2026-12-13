@@ -4,106 +4,138 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 
-	pubsub "cloud.google.com/go/pubsub/v2"
-	"github.com/taomics/go-pkg/log"
+	gpubsub "cloud.google.com/go/pubsub/v2"
 )
 
-// Publisher defines the interface for publishing messages to topics.
-type Publisher interface {
-	Publish(ctx context.Context, message Message, opts ...PublishOption) error
-	Topic() string
-	Close() error
-}
+// PublisherOption configures a Publisher created by NewPublisher.
+type PublisherOption func(*gpubsub.Publisher)
 
-type puslishOption struct {
-	attr  map[string]string
-	order string
-}
-
-type PublishOption func(*puslishOption)
-
-func WithAttributes(attr map[string]string) PublishOption {
-	return func(o *puslishOption) {
-		o.attr = attr
+// WithMessageOrdering enables ordered delivery for messages published with
+// WithOrderingKey.
+func WithMessageOrdering() PublisherOption {
+	return func(p *gpubsub.Publisher) {
+		p.EnableMessageOrdering = true
 	}
 }
 
-func WithOrderingKey(order string) PublishOption {
-	return func(o *puslishOption) {
-		o.order = order
+// WithPublishSettings overrides the underlying Pub/Sub PublishSettings.
+func WithPublishSettings(settings gpubsub.PublishSettings) PublisherOption {
+	return func(p *gpubsub.Publisher) {
+		p.PublishSettings = settings
 	}
 }
 
-// client wraps pubsub.Publisher to implement Publisher interface.
-type client struct {
-	c         *pubsub.Client
-	publisher *pubsub.Publisher
+type publishOptions struct {
+	attrs       map[string]string
+	orderingKey string
+}
+
+// PublishOption configures a single Publish call.
+type PublishOption func(*publishOptions)
+
+// WithAttributes attaches key-value attributes to the published Pub/Sub message.
+// Calling WithAttributes multiple times merges keys; later calls override earlier ones.
+func WithAttributes(attrs map[string]string) PublishOption {
+	return func(o *publishOptions) {
+		if len(attrs) == 0 {
+			return
+		}
+
+		if o.attrs == nil {
+			o.attrs = make(map[string]string, len(attrs))
+		}
+
+		maps.Copy(o.attrs, attrs)
+	}
+}
+
+// WithOrderingKey sets the ordering key on the published Pub/Sub message.
+// The Publisher must be created with WithMessageOrdering to use ordering keys.
+func WithOrderingKey(key string) PublishOption {
+	return func(o *publishOptions) {
+		o.orderingKey = key
+	}
+}
+
+// Publisher publishes JSON-encoded messages of type T to a single Pub/Sub topic.
+type Publisher[T any] struct {
+	publisher *gpubsub.Publisher
 	topicID   string
 }
 
-// NewPublisher creates a new Publisher instance for the specified project and topic.
-// A caller should Close() the returned Publisher when it is no longer needed to release resources.
-// if projectID is empty, it will be automatically detected.
-//
-//nolint:ireturn
-func NewPublisher(ctx context.Context, projectID string, topicID string) (Publisher, error) {
-	if projectID == "" {
-		projectID = pubsub.DetectProjectID // Automatically detect the project ID of this application.
+// NewPublisher creates a typed Publisher bound to topicID using a shared Client.
+// Call Stop when the Publisher is no longer needed to flush pending batches.
+func NewPublisher[T any](client *Client, topicID string, opts ...PublisherOption) (*Publisher[T], error) {
+	if client == nil || client.c == nil {
+		return nil, ErrNilClient
 	}
 
-	c, err := pubsub.NewClient(ctx, projectID)
-	if err != nil {
-		return nil, fmt.Errorf("failed to create pubsub client: %w", err)
+	if topicID == "" {
+		return nil, ErrEmptyTopicID
 	}
 
-	return &client{
-		c:         c,
-		publisher: c.Publisher(topicID),
+	pub := client.c.Publisher(topicID)
+
+	for _, opt := range opts {
+		if opt != nil {
+			opt(pub)
+		}
+	}
+
+	return &Publisher[T]{
+		publisher: pub,
 		topicID:   topicID,
 	}, nil
 }
 
-// Publish publishes a message to the specified topic.
-func (c *client) Publish(ctx context.Context, message Message, opts ...PublishOption) error {
-	var popts puslishOption
-	for _, f := range opts {
-		f(&popts)
+// Publish JSON-marshals msg, publishes it to the topic, blocks until the server
+// acknowledges it (or ctx is canceled), and returns the server-assigned message ID.
+func (p *Publisher[T]) Publish(ctx context.Context, msg T, opts ...PublishOption) (string, error) {
+	popts := publishOptions{
+		attrs:       nil,
+		orderingKey: "",
 	}
 
-	data, err := json.Marshal(message)
+	for _, opt := range opts {
+		if opt != nil {
+			opt(&popts)
+		}
+	}
+
+	data, err := json.Marshal(msg)
 	if err != nil {
-		return fmt.Errorf("failed to marshal message: %w", err)
+		return "", fmt.Errorf("marshal message for topic %s: %w", p.topicID, err)
 	}
 
-	//nolint:exhaustruct
-	result := c.publisher.Publish(ctx, &pubsub.Message{
+	//nolint:exhaustruct_v5
+	result := p.publisher.Publish(ctx, &gpubsub.Message{
 		Data:        data,
-		Attributes:  popts.attr,
-		OrderingKey: popts.order,
+		Attributes:  popts.attrs,
+		OrderingKey: popts.orderingKey,
 	})
-	if _, err := result.Get(ctx); err != nil {
-		log.Errorf("failed to publish message: %v", err)
-		return fmt.Errorf("failed to publish message: %w", err)
+
+	id, err := result.Get(ctx)
+	if err != nil {
+		return "", fmt.Errorf("publish message to topic %s: %w", p.topicID, err)
 	}
 
-	log.Printf("published message to topic %s", c.topicID)
-
-	return nil
+	return id, nil
 }
 
-// Topic returns the topic ID the publisher is publishing to.
-func (c *client) Topic() string {
-	return c.topicID
+// ResumePublish resumes publishing for an ordering key after a publish failure.
+func (p *Publisher[T]) ResumePublish(orderingKey string) {
+	p.publisher.ResumePublish(orderingKey)
 }
 
-// Close stops the publisher and closes the pubsub client.
-func (c *client) Close() error {
-	c.publisher.Stop()
+// Topic returns the topic ID this Publisher publishes to.
+func (p *Publisher[T]) Topic() string {
+	return p.topicID
+}
 
-	if err := c.c.Close(); err != nil {
-		return fmt.Errorf("failed to close pubsub.Client: %w", err)
-	}
-
-	return nil
+// Stop flushes all pending messages and stops background publishing goroutines.
+// It does not close the shared Client.
+func (p *Publisher[T]) Stop() {
+	p.publisher.Stop()
 }
