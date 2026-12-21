@@ -3,14 +3,14 @@ module github.com/taomics/go-pkg/pubsub
 go 1.26.0
 
 require (
-	cloud.google.com/go/pubsub/v2 v2.9.0
-	google.golang.org/api v0.318.0
+	cloud.google.com/go/pubsub/v2 v2.10.0
+	google.golang.org/api v0.319.0
 	google.golang.org/grpc v1.86.0
 )
 
 require (
 	cloud.google.com/go v0.123.0 // indirect
-	cloud.google.com/go/auth v0.24.6 // indirect
+	cloud.google.com/go/auth v0.24.7 // indirect
 	cloud.google.com/go/auth/oauth2adapt v0.3.1 // indirect
 	cloud.google.com/go/compute/metadata v0.10.0 // indirect
 	cloud.google.com/go/iam v1.15.1 // indirect
