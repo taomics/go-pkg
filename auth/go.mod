@@ -3,7 +3,7 @@ module github.com/taomics/go-pkg/auth
 go 1.27.0
 
 require (
-	github.com/lestrrat-go/jwx/v4 v4.7.2
+	github.com/lestrrat-go/jwx/v4 v4.8.0
 	github.com/taomics/go-pkg/oidc v0.6.0
 )
 
